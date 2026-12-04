@@ -43,16 +43,19 @@ BATCH_ROWS = 200_000
 # processor cache) and the number of threads those tasks are spread over.
 SCORE_ROWS = 65_536
 SCORE_THREADS = max(1, min(8, os.cpu_count() or 1))
-# Fewest candidates the fast full search scores first to set its bar.
-PROBE_ROWS = 4_096
+# Remembered scores the fast full search looks through at a time.
+SCAN_ROWS = 4_000_000
+# Best candidates of one search that are scored first in the next one, in
+# total and taken from each scoring task.
+LEADER_ROWS = 4_096
+LEADERS_PER_TASK = 256
 # Upper limit for the engine's tables; beyond this generation is refused,
 # mirroring the original's "cannot allocate the required memory" failure.
 MEMORY_LIMIT_BYTES = 1_500_000_000
 
-# The fast full search keeps every candidate ticket, its score and a
-# "score is exact" flag in memory; above this size the search streams
-# through the candidates instead.
-CANDIDATE_LIMIT_BYTES = 600_000_000
+# The fast full search keeps a score for every candidate ticket in memory;
+# above this size the search streams through the candidates instead.
+CANDIDATE_LIMIT_BYTES = 3_000_000_000
 
 # An incremental score update costs about this many times more per array
 # element than scoring from scratch (it has to sort and rank each ticket,
@@ -61,9 +64,7 @@ UPDATE_COST_FACTOR = 12 * min(SCORE_THREADS, 4)
 # Whole-array passes a search makes over the scores besides any scoring.
 SEARCH_PASSES = 8
 
-ALLOCATION_ERROR = (
-    "CoverMaster cannot allocate the required memory for these parameters."
-)
+ALLOCATION_ERROR = "This wheel is too large: it needs more memory than CoverMaster allows."
 
 CancelCheck = Callable[[], bool]
 
@@ -74,6 +75,14 @@ class EngineError(Exception):
 
 def _never_cancel() -> bool:
     return False
+
+
+def _smallest_int(largest: int, at_least: type = np.int8) -> type:
+    """Smallest signed numpy integer type, from at_least up, that holds largest."""
+    for candidate in (np.int8, np.int16, np.int32):
+        if np.dtype(candidate).itemsize >= np.dtype(at_least).itemsize and largest <= np.iinfo(candidate).max:
+            return candidate
+    return np.int64
 
 
 @lru_cache(maxsize=None)
@@ -169,15 +178,24 @@ def lex_batches(v: int, k: int, max_rows: int = BATCH_ROWS) -> Iterator[np.ndarr
 
 
 def validate_parameters(v: int, k: int, t: int, m: int) -> None:
-    """Raise EngineError unless (v, k, t, m) is a combination the program allows."""
-    if not (MIN_PICK <= k <= MAX_PICK):
-        raise EngineError("K value is out of range.")
-    if not (k < v <= MAX_POOL):
-        raise EngineError("Cover parameters are not valid")
-    if not (MIN_MATCH <= t <= MAX_MATCH and MIN_HITS <= m <= MAX_HITS):
-        raise EngineError("Cover parameters are not valid")
-    if t > k or t > m or m > v or (t == k and k == m):
-        raise EngineError("Cover parameters are not valid")
+    """Raise EngineError unless (v, k, t, m) is a combination the program allows.
+
+    The messages use the words the user sees: range (v), line length (k),
+    guarantee (t) and picked (m).
+    """
+    rules = [
+        (MIN_PICK <= k <= MAX_PICK, f"Line length must be between {MIN_PICK} and {MAX_PICK}."),
+        (k < v <= MAX_POOL, f"Range must be more than the line length and at most {MAX_POOL}."),
+        (MIN_MATCH <= t <= MAX_MATCH, f"Guarantee must be between {MIN_MATCH} and {MAX_MATCH}."),
+        (MIN_HITS <= m <= MAX_HITS, f"Picked must be between {MIN_HITS} and {MAX_HITS}."),
+        (t <= k, "Guarantee cannot be more than the line length."),
+        (t <= m, "Guarantee cannot be more than the numbers picked."),
+        (m <= v, "Picked cannot be more than the range."),
+        (not t == k == m, "Line length, picked and guarantee cannot all be the same."),
+    ]
+    for allowed, message in rules:
+        if not allowed:
+            raise EngineError(message)
 
 
 class CoverageEngine:
@@ -199,8 +217,11 @@ class CoverageEngine:
         self._count = np.zeros(self.total, dtype=np.uint16)
         self._uncovered_flag = np.ones(self.total, dtype=np.uint8)
         # _tables[s][rank(S)] = uncovered m-subsets containing the s-subset S.
+        # Each starts at its largest value, C(v - s, m - s), and is stored in
+        # the smallest integer type that holds it: scoring is limited by how
+        # much of the tables fits in the processor cache.
         self._tables = {
-            s: np.full(size, comb(v - s, m - s), dtype=np.int32)
+            s: np.full(size, comb(v - s, m - s), dtype=_smallest_int(comb(v - s, m - s)))
             for s, size in table_sizes.items()
         }
         self.track_tables = track_tables
@@ -209,12 +230,16 @@ class CoverageEngine:
         # Most m-subsets any single ticket can cover.
         self.max_gain = sum(comb(k, j) * comb(v - k, m - j) for j in self.sizes)
         # State of the fast full search, built on first use (see best_ticket):
-        # every candidate ticket in numerical order, a score for each, and
-        # whether that score is its exact gain.  A score that is not exact
-        # is still an upper limit on the gain.
-        self._candidates: Optional[np.ndarray] = None
+        # a score for every candidate ticket, by position in numerical order.
+        # While _scores_exact is set each score is the candidate's gain;
+        # otherwise it is an upper limit on the gain.  _leaders holds the
+        # positions of the best candidates the last search came across.
+        self._candidate_count = comb(v, k)
+        self._score_type = _smallest_int(self.max_gain, at_least=np.int16)
         self._scores: Optional[np.ndarray] = None
-        self._verified: Optional[np.ndarray] = None
+        self._scores_exact = False
+        self._leaders = np.zeros(0, dtype=np.int64)
+        self._round_leaders: list[tuple[np.ndarray, np.ndarray]] = []
         # Tickets that share at least t numbers with one given m-subset.
         self._tickets_per_subset = sum(
             comb(m, j) * comb(v - m, k - j) for j in self.sizes
@@ -223,7 +248,7 @@ class CoverageEngine:
         # and how many candidates the last search with inexact scores had to
         # score (every one, until a search has shown otherwise).
         self._score_cost = sum(comb(k, s) * s for s in self.sizes)
-        self._rescored = comb(v, k)
+        self._rescored = self._candidate_count
 
     # ------------------------------------------------------------------ state
 
@@ -311,7 +336,7 @@ class CoverageEngine:
         for s, table in self._tables.items():
             ranks = np.concatenate(ranks_by_size[s])
             if ranks.size * 4 >= table.size:
-                table += (delta * np.bincount(ranks, minlength=table.size)).astype(np.int32)
+                table += (delta * np.bincount(ranks, minlength=table.size)).astype(table.dtype)
             else:
                 np.add.at(table, ranks, delta)
 
@@ -322,7 +347,7 @@ class CoverageEngine:
         outside_mask = np.ones((count, self.v), dtype=bool)
         outside_mask[np.arange(count)[:, None], rows] = False
         outside_numbers = np.nonzero(outside_mask)[1].reshape(count, self.v - self.m)
-        last = comb(self.v, self.k) - 1
+        last = self._candidate_count - 1
         parts = []
         for j in self.sizes:
             rest = self.k - j
@@ -355,9 +380,9 @@ class CoverageEngine:
         search_cost = self._rescored * self._score_cost + self._scores.size * SEARCH_PASSES
         if update_cost > search_cost:
             if delta < 0:
-                self._verified[:] = False
+                self._scores_exact = False
             else:
-                self._scores = self._verified = None
+                self._scores = None
             return
         step = max(1, BATCH_ROWS // self._tickets_per_subset)
         for start in range(0, rows.shape[0], step):
@@ -365,7 +390,7 @@ class CoverageEngine:
             if positions.size * 8 >= self._scores.size:
                 self._scores += (
                     delta * np.bincount(positions, minlength=self._scores.size)
-                ).astype(np.int32)
+                ).astype(self._scores.dtype)
             else:
                 np.add.at(self._scores, positions, delta)
 
@@ -435,33 +460,58 @@ class CoverageEngine:
 
         Returns (None, 0) when no ticket covers anything new or on cancel.
         """
-        candidates_total = comb(self.v, self.k)
-        if candidates_total * (self.k + 5) <= CANDIDATE_LIMIT_BYTES:
-            return self._best_ticket_tracked(cancel, progress)
-        return self._best_ticket_streaming(cancel, progress)
+        score_bytes = self._candidate_count * np.dtype(self._score_type).itemsize
+        if self._scores is None and score_bytes <= CANDIDATE_LIMIT_BYTES:
+            try:
+                # No ticket can gain more than max_gain, and on an empty cover
+                # every ticket really does.
+                self._scores = np.full(self._candidate_count, self.max_gain, self._score_type)
+                self._scores_exact = self.uncovered == self.total
+            except MemoryError:
+                self._scores = None
+        if self._scores is None:
+            return self._best_ticket_streaming(cancel, progress)
+        return self._best_ticket_tracked(cancel, progress)
 
     def _best_ticket_streaming(
         self, cancel: CancelCheck, progress: Optional[Callable[[float], None]]
     ) -> tuple[Optional[tuple[int, ...]], int]:
-        """Score every candidate ticket, batch by batch, keeping nothing."""
+        """Score every candidate ticket, a few batches at a time, keeping nothing."""
         best: Optional[tuple[int, ...]] = None
         best_gain = 0
-        candidates_total = comb(self.v, self.k)
         done = 0
-        for batch in lex_batches(self.v, self.k):
+        batches = lex_batches(self.v, self.k, SCORE_ROWS)
+        while best_gain < self.max_gain:
+            wave = list(itertools.islice(batches, SCORE_THREADS))
+            if not wave:
+                break
             if cancel():
                 return None, 0
-            scores = self.gains(batch)
-            index = int(scores.argmax())
-            if scores[index] > best_gain:
-                best_gain = int(scores[index])
-                best = tuple(int(x) for x in batch[index])
-                if best_gain == self.max_gain:
-                    break
-            done += batch.shape[0]
+            for batch, scores in zip(wave, _score_pool().map(self.gains, wave)):
+                index = int(scores.argmax())
+                if scores[index] > best_gain:
+                    best_gain = int(scores[index])
+                    best = tuple(int(x) for x in batch[index])
+                    if best_gain == self.max_gain:
+                        break
+                done += batch.shape[0]
             if progress:
-                progress(done / candidates_total)
+                progress(done / self._candidate_count)
         return best, best_gain
+
+    def _tickets_at(self, positions: np.ndarray) -> np.ndarray:
+        """The candidate tickets (sorted rows) at positions in numerical order."""
+        # Numerical order is reverse colex order of the mirrored ticket, and
+        # a colex rank is undone from its largest number down.
+        ranks = (self._candidate_count - 1) - positions.astype(np.int64)
+        binom = _binom_table(MAX_SUBSET)
+        rows = np.empty((ranks.size, self.k), dtype=np.uint8)
+        for size in range(self.k, 0, -1):
+            column = binom[: self.v + 1, size]
+            mirrored = np.searchsorted(column, ranks, side="right") - 1
+            ranks -= column[mirrored]
+            rows[:, self.k - size] = (self.v - 1) - mirrored
+        return rows
 
     def _verify(
         self, positions: np.ndarray, best: int, first: int
@@ -471,21 +521,25 @@ class CoverageEngine:
         Returns the largest exact gain known so far and the position of the
         first candidate that has it, given the previous (best, first).
         """
-        candidates, scores = self._candidates, self._scores
+        scores = self._scores
         chunks = [
             positions[start:start + SCORE_ROWS]
             for start in range(0, positions.size, SCORE_ROWS)
         ]
-        if len(chunks) > 1 and SCORE_THREADS > 1:
-            results = _score_pool().map(lambda chunk: self.gains(candidates[chunk]), chunks)
-        else:
-            results = (self.gains(candidates[chunk]) for chunk in chunks)
+
+        def score(chunk: np.ndarray) -> np.ndarray:
+            return self.gains(self._tickets_at(chunk))
+
+        results = _score_pool().map(score, chunks) if len(chunks) > 1 else map(score, chunks)
         for chunk, exact in zip(chunks, results):
             scores[chunk] = exact
-            self._verified[chunk] = True
             top = int(exact.argmax())
             if exact[top] > best or (exact[top] == best and chunk[top] < first):
                 best, first = int(exact[top]), int(chunk[top])
+            leaders = slice(None)
+            if chunk.size > LEADERS_PER_TASK:
+                leaders = np.argpartition(exact, -LEADERS_PER_TASK)[-LEADERS_PER_TASK:]
+            self._round_leaders.append((exact[leaders], chunk[leaders]))
         return best, first
 
     def _best_ticket_tracked(
@@ -497,74 +551,45 @@ class CoverageEngine:
         tickets are added (see _shift_scores).  Where that is not possible
         the old score remains an upper limit, because adding tickets never
         raises a gain.  So only candidates whose limit reaches the best
-        exact gain found so far have to be scored again; the most promising
-        are scored first to make that bar high from the start.
+        exact gain found so far have to be scored again.  The best
+        candidates of the previous search are scored first, to make that
+        bar high from the start.
         """
-        if self._candidates is None:
-            self._candidates = np.empty((comb(self.v, self.k), self.k), dtype=np.uint8)
-            filled = 0
-            for batch in lex_batches(self.v, self.k):
-                self._candidates[filled:filled + batch.shape[0]] = batch
-                filled += batch.shape[0]
-        candidates = self._candidates
-        if self._scores is None:
-            # No ticket can gain more than max_gain, and on an empty cover
-            # every ticket really does.
-            self._scores = np.full(candidates.shape[0], self.max_gain, dtype=np.int32)
-            self._verified = np.full(candidates.shape[0], self.uncovered == self.total)
-        scores, verified = self._scores, self._verified
-
-        if verified.all():
+        scores = self._scores
+        if self._scores_exact:
             first = int(scores.argmax())
             best = int(scores[first])
-            return (tuple(int(x) for x in candidates[first]), best) if best else (None, 0)
-
-        # best: largest exact gain known; first: the first candidate with it.
-        best, first = 0, -1
-        if verified.any():
-            known = np.where(verified, scores, 0)
-            first = int(known.argmax())
-            best = int(known[first])
-            if best == 0:
-                first = -1
-
-        def still_needed(positions: np.ndarray) -> np.ndarray:
-            """Those positions that could beat best, or tie it earlier."""
-            limits = scores[positions]
-            return positions[(limits > best) | ((limits == best) & (positions < first))]
-
-        wave = SCORE_ROWS * SCORE_THREADS
-        unverified = ~verified
-        scored = 0
-        # Probe: score a small share of the candidates, those with the highest
-        # limits, first.  The bar is estimated from a sample of the limits.
-        probe_rows = min(wave, max(PROBE_ROWS, scores.size // 64))
-        stride = max(1, scores.size // 65_536)
-        sample = scores[::stride][unverified[::stride]]
-        if sample.size:
-            keep = min(sample.size, max(1, sample.size * probe_rows // scores.size))
-            bar = max(int(np.partition(sample, -keep)[-keep]), best, 1)
-            probe = np.flatnonzero((scores >= bar) & unverified)[:probe_rows]
-            best, first = self._verify(probe, best, first)
-            unverified[probe] = False
-            scored = probe.size
-        pending = still_needed(np.flatnonzero((scores >= max(best, 1)) & unverified))
-        to_score = pending.size
-        while pending.size:
-            if cancel():
-                return None, 0
-            previous = best, first
-            best, first = self._verify(pending[:wave], best, first)
-            scored += min(wave, pending.size)
-            pending = pending[wave:]
-            if (best, first) != previous:
-                pending = still_needed(pending)
-            if progress:
-                progress(1.0 - pending.size / to_score)
-        self._rescored = scored
+        else:
+            # best: largest exact gain known; first: the first candidate with it.
+            self._round_leaders = []
+            best, first = self._verify(self._leaders, 0, -1) if self._leaders.size else (0, -1)
+            scored = 0
+            for start in range(0, scores.size, SCAN_ROWS):
+                if cancel():
+                    return None, 0
+                block = scores[start:start + SCAN_ROWS]
+                # A candidate that can only tie matters if it comes earlier.
+                if best and start < first:
+                    positions = np.flatnonzero(block >= best)
+                else:
+                    positions = np.flatnonzero(block > best)
+                if positions.size:
+                    best, first = self._verify(positions + start, best, first)
+                    scored += positions.size
+                if progress:
+                    progress(min(1.0, (start + SCAN_ROWS) / scores.size))
+            self._rescored = scored
+            self._scores_exact = scored == scores.size
+            if self._round_leaders:
+                gains = np.concatenate([gain for gain, _ in self._round_leaders])
+                places = np.concatenate([place for _, place in self._round_leaders])
+                if gains.size > LEADER_ROWS:
+                    places = places[np.argpartition(gains, -LEADER_ROWS)[-LEADER_ROWS:]]
+                self._leaders = np.unique(places)
+                self._round_leaders = []
         if best == 0:
             return None, 0
-        return tuple(int(x) for x in candidates[first]), best
+        return tuple(int(x) for x in self._tickets_at(np.array([first]))[0]), best
 
     def random_tickets(self, rng: np.random.Generator, rows: int) -> np.ndarray:
         """rows random tickets, each k distinct sorted numbers from the pool."""

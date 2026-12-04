@@ -1,48 +1,67 @@
-# CoverMaster (Python port)
+# CoverMaster (Python version) 1.0.0
 
-A Python/Tk port of `CoverMaster.exe` 0.55.2.0, a tool for building and testing
-lottery wheels (covering designs). It was written from the decompiled source in
-`decompiled.c`, with call arguments and form layouts recovered from the executable.
+A Python/Tk tool for building and testing lottery wheels (covering designs). It
+began as a port of `CoverMaster.exe` 0.55.2.0, written from the decompiled source
+in `decompiled.c`, and has since moved away from a strict copy: the wording
+follows the wheel terms below, large wheels are much faster, and wheels can be
+built from the command line.
 
 ## Running
 
     pip install -r requirements.txt     # numpy; Tk ships with Python
-    python -m covermaster
+    python -m covermaster               # opens the window
 
 Tests: `python -m pytest tests`
 
+### Command line
+
+    python -m covermaster RANGE LINE_LENGTH PICKED GUARANTEE [--optimise]
+
+For example `python -m covermaster 10 6 4 4 --optimise`. The wheel is built with
+full search and saved as `results/Combo 10 6 4 4.txt`, in the same layout as the
+earlier Unimatrix Zero results: a header, one numbered line per wheel line with
+the cover reached so far, the line count and the time taken.
+
+| Option | Effect |
+|--------|--------|
+| `--optimise` (or `--optimize`) | Run the wheel optimizer as lines are added, then drop lines the finished wheel does not need. Slower, usually fewer lines; not practical for very large wheels. |
+| `--overwrite` | Replace the results file if it already exists (otherwise nothing is built). |
+| `--results DIRECTORY` | Save somewhere other than `results`. |
+
 ## The model
 
-| Parameter | Range | Meaning |
-|-----------|-------|---------|
-| Pool  | pick+1 .. 99 | numbers the tickets are drawn from |
-| Pick  | 3 .. 15 | numbers on each ticket |
-| Match | 2 .. 14 | numbers a ticket must share with the draw to win |
-| Hits  | 2 .. 15 | how many drawn numbers are assumed to fall in the pool |
+A wheel is described as range / line length / picked / guarantee:
 
-The original stopped at Pick 7, Match 6 and Hits 7; the wider ranges are an
-extension of this port.
+| Term | Allowed | Meaning | Original name |
+|------|---------|---------|---------------|
+| Range | line length+1 .. 99 | the wheel uses the numbers 1 to Range | Pool |
+| Line length | 3 .. 15 | how many numbers are on each line | Pick |
+| Picked | 2 .. 15 | how many numbers are picked (drawn) from the range | Hits |
+| Guarantee | 2 .. 14 | how many picked numbers at least one line is sure to have | Match |
 
-A hit combination (a Hits-sized subset of the pool) is *covered* when some ticket
-shares at least Match numbers with it. **Test** counts covered and uncovered
-combinations out of C(Pool, Hits).
+Guarantee cannot be more than Line length or Picked. The original stopped at
+Pick 7, Match 6 and Hits 7; the wider limits are an extension. The code keeps the
+original names (`pool`, `pick`, `match`, `hits`), and "ticket" there means a line.
+
+A picked combination (a Picked-sized set of numbers from the range) is *covered*
+when some line shares at least Guarantee numbers with it. **Test** counts covered
+and uncovered combinations out of C(Range, Picked).
 
 ## What is ported
 
-- Main window: cover parameters and their validation rules, ticket grid, Test,
+- Main window: wheel parameters and their validation rules, line grid, Test,
   Test Selected, Generate, Copy All to Clipboard, Randomize.
-- Generate Cover dialog:
-  - *CoverMaster QScan* / *Best Play - Full Search* (the first method is titled
-    QScan when Hits <= Pick and Hits != Match, as in the original): each round adds
-    the first ticket, in numerical order, that covers the most uncovered combinations.
-  - *Timed Random Search*: adds the best of the random tickets scored in the given
+- Generate Wheel dialog:
+  - *Full Search* (the original's QScan / Best Play): each round adds the first
+    line, in numerical order, that covers the most uncovered combinations.
+  - *Timed Random Search*: adds the best of the random lines scored in the given
     number of seconds.
-  - Stop modes *Up to req %*, *Up to max tickets*, *Either*; Auto Optimize;
-    Start/STOP, Reset, Finished (keep) and Cancel (restore).
-- Wheel Optimizer (Tools menu): cycles through unlocked tickets, trying every
+  - Stop at required cover, at a maximum number of lines, or whichever comes
+    first; Auto Optimize; Start/STOP, Reset, Finished (keep) and Cancel (restore).
+- Wheel Optimizer (Tools menu): cycles through unlocked lines, trying every
   single-number change, until a full cycle brings no improvement.
 - File menu (New, Open, Merge, Save, Save As) using the original text format: one
-  ticket per line, `;` comments, ` <<` marks a locked ticket.
+  wheel line per text line, `;` comments, ` <<` marks a locked line.
 - Edit menu (cut, copy, paste as new / into existing, delete, select all, invert,
   lock) and Tools > Sort (numerical, on last number).
 
@@ -54,19 +73,24 @@ Find, and the optimizer's advanced ("heating") options.
 
 ## Differences worth knowing
 
-- Full search gives the same tickets as the original's algorithm (same scoring,
-  same first-best tie-break). The port remembers every candidate ticket's score
-  and adjusts only the ones a new ticket affects, which makes high-Match problems
-  fast (20/10/9/10: 4,416 tickets in about 5 seconds). When Match is low relative
-  to Pick and the pool is large, a new ticket affects nearly every candidate.
-  The old scores are then kept as upper limits (adding tickets never raises a
+- Full search gives the same lines as the original's algorithm (same scoring,
+  same first-best tie-break). A score is remembered for every candidate line and
+  only the ones a new line affects are adjusted, which makes high-Guarantee wheels
+  fast (20/10/10/9: 4,416 lines in about 5 seconds). When Guarantee is low relative
+  to Line length and the range is large, a new line affects nearly every candidate.
+  The old scores are then kept as upper limits (adding lines never raises a
   score), and only candidates whose limit reaches the best score found so far are
-  scored again, on several processor cores. 30/6/3/6 takes a few seconds, and a
-  full 49/6/3/6 cover (322 tickets) about two minutes.
-- The engine keeps one entry per hit combination, so generation is refused when
-  that would need more than about 1.5 GB (for example Pool 99 with Hits 6). Test
+  scored again, on several processor cores. 30/6/6/3 takes a few seconds, and a
+  full 49/6/6/3 wheel (322 lines) about a minute and a half.
+- Very large wheels: the remembered scores need two bytes per candidate line
+  (four when one line can cover more than 32,767 combinations), and up to 3 GB is
+  used for them. 40/10/6/5 has 848 million candidate lines and needs about 1.7 GB.
+  Beyond 3 GB the search scores every candidate each round instead, which is far
+  slower.
+- The engine keeps one entry per picked combination, so generation is refused when
+  that would need more than about 1.5 GB (for example Range 99 with Picked 6). Test
   still works there, by streaming through the combinations.
 - Random search and the optimizer use numpy's random generator, so their results
   differ run to run, as they do in the original.
-- Tickets are edited through a dialog (double-click, Enter or Insert) rather than
+- Lines are edited through a dialog (double-click, Enter or Insert) rather than
   by typing in the grid; the Passes field is shown but disabled, as in the original.

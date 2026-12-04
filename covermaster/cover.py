@@ -69,9 +69,9 @@ def parse_ticket_text(text: str, pick: Optional[int] = None) -> Ticket:
     if len(set(numbers)) != len(numbers):
         raise CoverError("Line has duplicate numbers.")
     if not (MIN_PICK <= len(numbers) <= MAX_PICK):
-        raise CoverError("K value is out of range.")
+        raise CoverError(f"A line must have between {MIN_PICK} and {MAX_PICK} numbers.")
     if pick is not None and len(numbers) != pick:
-        raise CoverError("K value is not consistent.")
+        raise CoverError("Line does not have the right number of numbers.")
     return tuple(sorted(number - 1 for number in numbers))
 
 
@@ -194,7 +194,7 @@ class Cover:
         """Validate a ticket against the cover and return it sorted."""
         ticket = tuple(sorted(ticket))
         if len(ticket) != self.pick:
-            raise CoverError("K value is not consistent.")
+            raise CoverError("Line does not have the right number of numbers.")
         if len(set(ticket)) != len(ticket):
             raise CoverError("Line has duplicate numbers.")
         if ticket[0] < 0 or ticket[-1] >= MAX_POOL:
@@ -211,7 +211,7 @@ class Cover:
 
     def replace_ticket(self, index: int, ticket: Sequence[int]) -> None:
         if self.locked[index]:
-            raise CoverError("This block is locked and cannot be changed.")
+            raise CoverError("This line is locked and cannot be changed.")
         ticket = self._checked(ticket)
         self.pool = max(self.pool, ticket[-1] + 1)
         self.tickets[index] = ticket
@@ -277,10 +277,10 @@ class Cover:
         if not tickets:
             if merge:
                 return 0
-            raise CoverError("There were errors loading the file - no tickets found.")
+            raise CoverError("There were errors loading the file - no lines found.")
         pick = len(tickets[0])
         if merge and self.tickets and pick != self.pick:
-            raise CoverError("K value is not consistent.")
+            raise CoverError("Line does not have the right number of numbers.")
         if not merge:
             self.tickets, self.locked = [], []
             self.pool = 0

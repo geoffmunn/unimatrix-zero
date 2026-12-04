@@ -25,8 +25,8 @@ from .generator import (
     STOP_AT_MAX_TICKETS,
     STOP_AT_REQUIRED_COVER,
     GenerateOptions,
+    METHOD_NAMES,
     build_engine,
-    full_search_name,
     generate,
     measure_cover,
     optimize,
@@ -125,15 +125,15 @@ class MainWindow:
         menu.add_cascade(label="File", menu=file_menu)
 
         edit_menu = tk.Menu(menu, tearoff=False)
-        edit_menu.add_command(label="Add Ticket...", accelerator="Ins", command=self.add_ticket)
-        edit_menu.add_command(label="Edit Ticket...", accelerator="Enter", command=self.edit_ticket)
+        edit_menu.add_command(label="Add Line...", accelerator="Ins", command=self.add_ticket)
+        edit_menu.add_command(label="Edit Line...", accelerator="Enter", command=self.edit_ticket)
         edit_menu.add_separator()
         edit_menu.add_command(label="Cut", accelerator="Ctrl+X", command=self.cut)
         edit_menu.add_command(label="Copy", accelerator="Ctrl+C", command=self.copy)
         paste_menu = tk.Menu(edit_menu, tearoff=False)
-        paste_menu.add_command(label="As New Cover...", command=lambda: self.paste(merge=False))
+        paste_menu.add_command(label="As New Wheel...", command=lambda: self.paste(merge=False))
         paste_menu.add_command(
-            label="Into Existing Cover...", accelerator="Ctrl+V",
+            label="Into Existing Wheel...", accelerator="Ctrl+V",
             command=lambda: self.paste(merge=True),
         )
         edit_menu.add_cascade(label="Paste", menu=paste_menu)
@@ -158,7 +158,7 @@ class MainWindow:
         sort_menu.add_command(label="Numerical...", command=lambda: self.sort(False))
         sort_menu.add_command(label="On Last Number...", command=lambda: self.sort(True))
         tools_menu.add_cascade(label="Sort...", menu=sort_menu)
-        tools_menu.add_command(label="Generate Cover...", command=self.open_generate)
+        tools_menu.add_command(label="Generate Wheel...", command=self.open_generate)
         tools_menu.add_command(label="Optimizer...", command=self.open_optimizer)
         menu.add_cascade(label="Tools", menu=tools_menu)
 
@@ -190,14 +190,17 @@ class MainWindow:
 
         left = ttk.Frame(self.root, padding=(6, 4))
         left.grid(row=0, column=0, sticky="ns")
-        parameters = ttk.LabelFrame(left, text=" Cover Parameters : ", padding=6)
+        parameters = ttk.LabelFrame(left, text=" Wheel Parameters : ", padding=6)
         parameters.pack(anchor="n")
         self.parameter_vars: dict[str, tk.StringVar] = {}
+        # Shown as range / line length / picked / guarantee: the numbers the
+        # wheel uses, how many are on a line, how many are drawn, and how
+        # many of those at least one line is sure to have.
         limits = {
-            "Pool": (MIN_PICK + 1, MAX_POOL),
-            "Pick": (MIN_PICK, MAX_PICK),
-            "Match": (MIN_MATCH, MAX_MATCH),
-            "Hits": (MIN_HITS, MAX_HITS),
+            "Range": (MIN_PICK + 1, MAX_POOL),
+            "Line length": (MIN_PICK, MAX_PICK),
+            "Picked": (MIN_HITS, MAX_HITS),
+            "Guarantee": (MIN_MATCH, MAX_MATCH),
         }
         self.parameter_spins: list[ttk.Spinbox] = []
         for row, (name, (low, high)) in enumerate(limits.items()):
@@ -210,7 +213,7 @@ class MainWindow:
             spin.grid(row=row, column=1, padx=4, pady=2)
             self.parameter_vars[name] = variable
             self.parameter_spins.append(spin)
-        ttk.Label(parameters, text="Tickets :").grid(row=4, column=0, sticky="e", pady=2)
+        ttk.Label(parameters, text="Lines :").grid(row=4, column=0, sticky="e", pady=2)
         self.ticket_count_var = tk.StringVar()
         _readonly_entry(parameters, self.ticket_count_var, 7).grid(row=4, column=1, padx=4, pady=2)
         self.progress = ttk.Progressbar(left, maximum=100, length=130)
@@ -291,7 +294,7 @@ class MainWindow:
         self.root.title(f"CoverMaster [ {os.path.basename(self.cover.file_name)} ]")
 
     def refresh_parameters(self) -> None:
-        values = dict(zip(("Pool", "Pick", "Match", "Hits"), self.cover.parameters))
+        values = dict(zip(("Range", "Line length", "Guarantee", "Picked"), self.cover.parameters))
         for name, value in values.items():
             self.parameter_vars[name].set(str(value))
         self.ticket_count_var.set(str(len(self.cover.tickets)))
@@ -367,17 +370,17 @@ class MainWindow:
     def parameter_changed(self, name: str) -> None:
         value = int(self.parameter_vars[name].get())
         setter = {
-            "Pool": self.cover.set_pool,
-            "Pick": self.cover.set_pick,
-            "Match": self.cover.set_match,
-            "Hits": self.cover.set_hits,
+            "Range": self.cover.set_pool,
+            "Line length": self.cover.set_pick,
+            "Picked": self.cover.set_hits,
+            "Guarantee": self.cover.set_match,
         }[name]
         accepted = setter(value)
         self.refresh_parameters()
         if not accepted:
             self.root.bell()
             return
-        if name == "Pick":
+        if name == "Line length":
             self.refresh_grid()
         self.reset_results()
 
@@ -422,7 +425,7 @@ class MainWindow:
     def add_ticket(self) -> None:
         if self.is_busy():
             return
-        ticket = self._ask_ticket("Add Ticket")
+        ticket = self._ask_ticket("Add Line")
         if ticket is None:
             return
         if not self.cover.tickets and len(ticket) != self.cover.pick:
@@ -438,11 +441,11 @@ class MainWindow:
         index = rows[0]
         if self.cover.locked[index]:
             messagebox.showerror(
-                "Error...", "This block is locked and cannot be changed.", parent=self.root
+                "Error...", "This line is locked and cannot be changed.", parent=self.root
             )
             return
         current = " ".join(str(number + 1) for number in self.cover.tickets[index])
-        ticket = self._ask_ticket(f"Edit Ticket {index + 1}", current)
+        ticket = self._ask_ticket(f"Edit Line {index + 1}", current)
         if ticket is None:
             return
         self.cover.replace_ticket(index, ticket)
@@ -635,7 +638,7 @@ class MainWindow:
         if self.is_busy() or not self.cover.tickets:
             return
         if all(self.cover.locked):
-            messagebox.showerror("Error...", "All blocks are Locked", parent=self.root)
+            messagebox.showerror("Error...", "All lines are locked", parent=self.root)
             return
         OptimizerDialog(self)
 
@@ -746,21 +749,21 @@ class WorkerDialog:
 
 
 class GenerateDialog(WorkerDialog):
-    title = "Generate Cover..."
-    error_title = "Cannot Generate Cover"
+    title = "Generate Wheel..."
+    error_title = "Cannot Generate Wheel"
     # Choices are remembered between openings, as in the original.
     remembered = {"method": 0, "stop_mode": 0, "required": "100.0", "seconds": "3"}
 
     def __init__(self, main: MainWindow):
         super().__init__(main)
-        _, pick, match, hits = self.cover.parameters
+        pick = self.cover.pick
         body = ttk.Frame(self.window, padding=10)
         body.pack()
 
         ttk.Label(body, text="Selection Method :").grid(row=0, column=0, sticky="e", pady=3)
         self.method = ttk.Combobox(
             body, state="readonly", width=22,
-            values=[full_search_name(pick, match, hits), "Timed Random Search"],
+            values=list(METHOD_NAMES),
         )
         self.method.current(self.remembered["method"])
         self.method.grid(row=0, column=1, columnspan=2, sticky="w", padx=4)
@@ -770,10 +773,10 @@ class GenerateDialog(WorkerDialog):
         self.seconds_label = ttk.Label(body, text="Seconds")
         self.seconds_label.grid(row=0, column=4, sticky="w", padx=4)
 
-        ttk.Label(body, text="Ticket Count :").grid(row=1, column=0, sticky="e", pady=3)
+        ttk.Label(body, text="Stop :").grid(row=1, column=0, sticky="e", pady=3)
         self.stop_mode = ttk.Combobox(
             body, state="readonly", width=22,
-            values=["Up to req %", "Up to max tickets", "Either"],
+            values=["At required cover", "At maximum lines", "Whichever comes first"],
         )
         self.stop_mode.current(self.remembered["stop_mode"])
         self.stop_mode.grid(row=1, column=1, columnspan=2, sticky="w", padx=4)
@@ -782,7 +785,7 @@ class GenerateDialog(WorkerDialog):
             body, from_=1, to=99999, width=6, textvariable=self.max_tickets_var
         )
         self.max_tickets.grid(row=1, column=3, sticky="w")
-        self.max_tickets_label = ttk.Label(body, text="Tickets")
+        self.max_tickets_label = ttk.Label(body, text="Lines")
         self.max_tickets_label.grid(row=1, column=4, sticky="w", padx=4)
 
         self.required_label = ttk.Label(body, text="Required Cover :")
@@ -811,11 +814,11 @@ class GenerateDialog(WorkerDialog):
             row=3, column=2, columnspan=2, sticky="w"
         )
 
-        ttk.Label(body, text="Sampled :").grid(row=4, column=0, sticky="e", pady=3)
+        ttk.Label(body, text="Lines examined :").grid(row=4, column=0, sticky="e", pady=3)
         self.sampled_var = tk.StringVar(value="0")
         _readonly_entry(body, self.sampled_var, 12).grid(row=4, column=1, sticky="w", padx=4)
 
-        ttk.Label(body, text="Selected :").grid(row=5, column=0, sticky="e", pady=3)
+        ttk.Label(body, text="Line added :").grid(row=5, column=0, sticky="e", pady=3)
         selected_frame = ttk.Frame(body)
         selected_frame.grid(row=5, column=1, columnspan=4, sticky="w", padx=4)
         self.selected_vars = [tk.StringVar() for _ in range(pick + 1)]
@@ -914,7 +917,7 @@ class GenerateDialog(WorkerDialog):
         elif kind == "progress":
             self.status_var.set(f"Searching . . .  {payload[0] * 100:.0f} %")
         elif kind == "block":
-            self.status_var.set(f"Optimizing block {payload[0] + 1}")
+            self.status_var.set(f"Optimizing line {payload[0] + 1}")
 
     def finished_run(self) -> None:
         self.max_tickets_var.set(str(len(self.cover.tickets) + 1))
@@ -945,7 +948,7 @@ class OptimizerDialog(WorkerDialog):
             _readonly_entry(body, pair[1], 12).grid(row=row, column=2, padx=3)
             self.figures[name] = pair
         self.best_uncovered: Optional[int] = None
-        ttk.Label(body, text="Block :").grid(row=3, column=0, sticky="e", pady=2)
+        ttk.Label(body, text="Line :").grid(row=3, column=0, sticky="e", pady=2)
         self.block_var = tk.StringVar(value="0")
         _readonly_entry(body, self.block_var, 12).grid(row=3, column=1, padx=3)
 

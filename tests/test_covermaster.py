@@ -1,14 +1,17 @@
 """Cross-checks the numpy engine against a brute-force reference."""
 
 import itertools
+import os
 import random
+import re
 from math import comb
 
 import numpy as np
 import pytest
 
+import covermaster
 import covermaster.engine as engine_module
-
+from covermaster import cli
 from covermaster.cover import Cover, CoverError, parse_cover_text
 from covermaster.engine import (
     CoverageEngine,
@@ -23,7 +26,7 @@ from covermaster.generator import (
     STOP_AT_MAX_TICKETS,
     GenerateOptions,
     build_engine,
-    full_search_name,
+    drop_unneeded_lines,
     generate,
     measure_cover,
     optimize,
@@ -80,6 +83,14 @@ def collect(events):
 def test_lex_batches_match_itertools(v, k):
     rows = np.concatenate(list(lex_batches(v, k, max_rows=97)))
     assert [tuple(row) for row in rows] == list(itertools.combinations(range(v), k))
+
+
+@pytest.mark.parametrize("v,k", [(7, 3), (9, 4), (12, 6), (11, 10)])
+def test_tickets_at_follows_numerical_order(v, k):
+    engine = CoverageEngine(v, k, 2, 2)
+    expected = list(itertools.combinations(range(v), k))
+    positions = np.arange(len(expected))[::-1]
+    assert [tuple(row) for row in engine._tickets_at(positions).tolist()] == expected[::-1]
 
 
 @pytest.mark.parametrize("v,k,t,m", PARAMETER_SETS)
@@ -143,6 +154,9 @@ def test_search_from_upper_limits_matches_streaming_search(v, k, t, m, threads, 
     # Never adjust scores incrementally, and score in tiny chunks, so every
     # round goes through the probe and several waves of re-scoring.
     monkeypatch.setattr(engine_module, "SCORE_ROWS", 5)
+    monkeypatch.setattr(engine_module, "SCAN_ROWS", 37)
+    monkeypatch.setattr(engine_module, "LEADER_ROWS", 6)
+    monkeypatch.setattr(engine_module, "LEADERS_PER_TASK", 2)
     monkeypatch.setattr(engine_module, "SCORE_THREADS", threads)
     lazy = CoverageEngine(v, k, t, m)
     monkeypatch.setattr(lazy, "_score_cost", 0)
@@ -173,8 +187,9 @@ def test_remembered_scores_stay_exact_through_adds_and_removes(v, k, t, m, monke
         engine.add_ticket(ticket)
     engine.remove_ticket(tickets[1])
     engine.remove_ticket(tickets[4])
-    assert engine._verified.all()
-    assert engine._scores.tolist() == engine.gains(engine._candidates).tolist()
+    assert engine._scores_exact
+    candidates = engine._tickets_at(np.arange(comb(v, k)))
+    assert engine._scores.tolist() == engine.gains(candidates).tolist()
 
 
 def test_tracked_search_stays_correct_after_a_ticket_is_removed():
@@ -304,12 +319,6 @@ def test_large_pick_text_round_trip():
     assert measure_cover(cover).covered == 2 * (1 + 10 * 10)
 
 
-def test_method_title_follows_parameters():
-    assert full_search_name(6, 3, 6) == "CoverMaster QScan"
-    assert full_search_name(6, 3, 3) == "Best Play - Full Search"
-    assert full_search_name(6, 3, 7) == "Best Play - Full Search"
-
-
 def test_text_round_trip_keeps_locks_and_alignment():
     cover = Cover(pool=12, pick=3, match=2, hits=3)
     cover.add_ticket((0, 4, 11))
@@ -366,3 +375,68 @@ def test_sort_orders_tickets_and_locks_together():
     assert cover.tickets == [(0, 1, 8), (2, 3, 4)] and cover.locked == [False, True]
     cover.sort(on_last_number=True)
     assert cover.tickets == [(2, 3, 4), (0, 1, 8)] and cover.locked == [True, False]
+
+
+def test_parameter_messages_use_the_wheel_terms():
+    for parameters, word in [((10, 6, 7, 5), "Guarantee"), ((10, 20, 3, 6), "Line length"),
+                             ((6, 6, 3, 6), "Range"), ((10, 6, 3, 11), "Picked")]:
+        with pytest.raises(EngineError, match=word):
+            engine_module.validate_parameters(*parameters)
+
+
+def test_drop_unneeded_lines_keeps_the_cover_complete():
+    parameters = (9, 4, 2, 3)
+    tickets: list = []
+    generate(parameters, tickets, [], GenerateOptions(), collect([]), lambda: False)
+    padded = [(0, 1, 2, 3), (0, 1, 2, 4)] + tickets
+    kept = drop_unneeded_lines(parameters, padded)
+    assert len(kept) < len(padded)
+    assert count_uncovered(*parameters, kept) == 0
+    assert all(count_uncovered(*parameters, kept[:i] + kept[i + 1:]) for i in range(len(kept)))
+
+
+def _example_result():
+    """An earlier generator's results file: (range, line length, picked, cover, text)."""
+    path = os.path.join(os.path.dirname(__file__), "..", "results", "Combo 10 6 4 4.txt")
+    with open(path) as file:
+        return 10, 6, 4, 4, file.read()
+
+
+def test_result_file_matches_the_earlier_layout():
+    number_range, line_length, picked, guarantee, example = _example_result()
+    rows = [row for row in example.splitlines() if re.match(r"\d+ \(", row)]
+    tickets = [tuple(int(n) - 1 for n in row.split(": ")[1].split()) for row in rows]
+    text = cli.format_result(number_range, line_length, picked, guarantee, tickets, 1.5)
+
+    def without_run_details(result: str) -> list[str]:
+        return [row for row in result.splitlines() if not row.startswith(("Version:", "Time taken:"))]
+
+    assert without_run_details(text) == without_run_details(example)
+    assert f"Version: {covermaster.__version__}" in text.splitlines()
+    assert text.endswith("Time taken: 1.5")
+
+
+def test_command_line_writes_a_complete_wheel(tmp_path, capsys):
+    arguments = ["10", "6", "5", "4", "--results", str(tmp_path)]
+    assert cli.main(arguments) == 0
+    path = tmp_path / "Combo 10 6 5 4.txt"
+    plain = path.read_text()
+    # range 10, line length 6, picked 5, guarantee 4 -> engine order (10, 6, 4, 5)
+    lines = [tuple(int(n) - 1 for n in row.split(": ")[1].split())
+             for row in plain.splitlines() if re.match(r"\d+ \(", row)]
+    assert count_uncovered(10, 6, 4, 5, lines) == 0
+    assert f"Total number of lines: {len(lines)}" in plain
+
+    assert cli.main(arguments) == 1                      # will not replace a wheel unasked
+    assert path.read_text() == plain
+    assert cli.main(arguments + ["--optimise", "--overwrite"]) == 0
+    optimised = [row for row in path.read_text().splitlines() if re.match(r"\d+ \(", row)]
+    assert optimised[-1].startswith(f"{len(optimised)} (100.0%)")
+    assert len(optimised) <= len(lines)
+
+
+def test_command_line_rejects_impossible_wheels(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["10", "6", "5", "7", "--results", str(tmp_path)])
+    assert "Guarantee cannot be more than" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())

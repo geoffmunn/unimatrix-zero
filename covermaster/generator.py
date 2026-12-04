@@ -23,10 +23,10 @@ import numpy as np
 from .cover import Cover, CoverError, TestResult, Ticket
 from .engine import CancelCheck, CoverageEngine, count_uncovered
 
-# Selection methods (first entry is titled "CoverMaster QScan" when
-# hits <= pick and hits != match, otherwise "Best Play - Full Search").
+# Selection methods, in the order of METHOD_NAMES.
 METHOD_FULL_SEARCH = 0
 METHOD_TIMED_RANDOM = 1
+METHOD_NAMES = ("Full Search", "Timed Random Search")
 
 # Ticket-count (stop) modes.
 STOP_AT_REQUIRED_COVER = 0
@@ -47,13 +47,6 @@ class GenerateOptions:
     max_tickets: int = 5
     seconds: int = 3
     auto_optimize: bool = False
-
-
-def full_search_name(pick: int, match: int, hits: int) -> str:
-    """Title of the first selection method for the given parameters."""
-    if hits <= pick and hits != match:
-        return "CoverMaster QScan"
-    return "Best Play - Full Search"
 
 
 def measure_cover(
@@ -145,7 +138,7 @@ def optimize(
     rng = rng or np.random.default_rng()
     unlocked = sum(1 for is_locked in locked if not is_locked)
     if not unlocked:
-        raise CoverError("All blocks are Locked")
+        raise CoverError("All lines are locked")
     emit("note", "Searching . . .")
     scans_without_improvement = 0
     index = -1
@@ -161,6 +154,25 @@ def optimize(
         scans_without_improvement = 0 if outcome == IMPROVED else scans_without_improvement + 1
     emit("note", "Exhausted.")
     return True
+
+
+def drop_unneeded_lines(
+    parameters: tuple[int, int, int, int], tickets: Sequence[Ticket]
+) -> list[Ticket]:
+    """The tickets without those the cover is just as complete without.
+
+    A ticket chosen early can end up covering nothing that later tickets do
+    not also cover.  Tickets are tried in order, so earlier ones go first.
+    """
+    engine = CoverageEngine(*parameters, track_tables=False)
+    for ticket in tickets:
+        engine.add_ticket(ticket)
+    kept = []
+    for ticket in tickets:
+        if engine.remove_ticket(ticket):
+            engine.add_ticket(ticket)
+            kept.append(ticket)
+    return kept
 
 
 def _stop_reached(options: GenerateOptions, engine: CoverageEngine, ticket_count: int) -> bool:
