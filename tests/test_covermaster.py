@@ -497,3 +497,56 @@ def test_report_is_attached_once_and_says_whether_the_guarantee_holds(tmp_path, 
 def test_new_wheels_get_a_report_by_default(tmp_path, capsys):
     assert cli.main(["8", "3", "4", "3", "--results", str(tmp_path)]) == 0
     assert "Guarantee MET" in (tmp_path / "Wheel 8 3 4 3.txt").read_text()
+
+
+def test_stopped_build_continues_from_its_saved_lines(tmp_path, capsys, monkeypatch):
+    arguments = ["12", "6", "5", "4", "--no-report", "--results", str(tmp_path)]
+    assert cli.main(arguments) == 0
+    path = tmp_path / "Wheel 12 6 5 4.txt"
+    whole = [row for row in path.read_text().splitlines() if re.match(r"\d+ \(", row)]
+    assert len(whole) > 6
+    path.unlink()
+
+    real_generate = cli.generate
+
+    def stop_after_five_lines(parameters, tickets, locked, options, emit, cancel):
+        def stopping_emit(event, *payload):
+            emit(event, *payload)
+            if event == "ticket" and len(tickets) == 5:
+                raise KeyboardInterrupt
+
+        real_generate(parameters, tickets, locked, options, stopping_emit, cancel)
+
+    monkeypatch.setattr(cli, "generate", stop_after_five_lines)
+    assert cli.main(arguments) == 130
+    partial = tmp_path / "Wheel 12 6 5 4.partial.txt"
+    assert not path.exists()
+    saved, seconds = cli.load_checkpoint(str(partial), 12, 6)
+    assert len(saved) == 5 and seconds >= 0
+
+    monkeypatch.setattr(cli, "generate", real_generate)
+    assert cli.main(arguments) == 0
+    assert "Continuing from 5 lines" in capsys.readouterr().out
+    assert [row for row in path.read_text().splitlines() if re.match(r"\d+ \(", row)] == whole
+    assert not partial.exists()
+
+
+def test_lines_are_saved_while_a_wheel_is_built(tmp_path, capsys, monkeypatch):
+    saves = []
+    real_save = cli.save_checkpoint
+    monkeypatch.setattr(cli, "CHECKPOINT_INTERVAL", 0.0)
+    monkeypatch.setattr(cli, "save_checkpoint", lambda path, tickets, seconds: (
+        saves.append(len(tickets)), real_save(path, tickets, seconds)))
+    assert cli.main(["9", "4", "3", "2", "--no-report", "--results", str(tmp_path)]) == 0
+    assert saves and saves == sorted(saves)
+    assert [item.name for item in tmp_path.iterdir()] == ["Wheel 9 4 3 2.txt"]
+
+
+def test_unusable_saved_lines_are_not_continued(tmp_path, capsys):
+    partial = tmp_path / "Wheel 9 4 3 2.partial.txt"
+    partial.write_text("1 2 3 4 5\n")
+    arguments = ["9", "4", "3", "2", "--no-report", "--results", str(tmp_path)]
+    assert cli.main(arguments) == 1
+    assert "--restart" in capsys.readouterr().out
+    assert cli.main(arguments + ["--restart"]) == 0
+    assert not partial.exists()

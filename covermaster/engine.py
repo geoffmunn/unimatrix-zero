@@ -43,8 +43,12 @@ BATCH_ROWS = 200_000
 # processor cache) and the number of threads those tasks are spread over.
 SCORE_ROWS = 65_536
 SCORE_THREADS = max(1, min(8, os.cpu_count() or 1))
-# Remembered scores the fast full search looks through at a time.
-SCAN_ROWS = 4_000_000
+# Ranks worked out per array step when scoring (patterns x tickets).
+PATTERN_CELLS = 250_000
+# The remembered scores are kept in blocks of this many candidates.  The
+# fast full search knows the highest score in each block and only reads
+# the blocks that could hold the next ticket.
+SCAN_ROWS = 1_000_000
 # Best candidates of one search that are scored first in the next one, in
 # total and taken from each scoring task.
 LEADER_ROWS = 4_096
@@ -99,6 +103,33 @@ def _binom_table(max_r: int) -> np.ndarray:
         for r in range(max_r + 1):
             table[x, r] = comb(x, r)
     return table
+
+
+@lru_cache(maxsize=64)
+def _pattern_levels(columns: int, lowest: int, top: int) -> list[tuple[np.ndarray, np.ndarray]]:
+    """How to build every choice of 1..top out of `columns` columns, level by level.
+
+    levels[size - 1] = (parent, column): pattern i of that size is pattern
+    parent[i] of the size before with column[i] added after it.  Columns
+    too late for the pattern to still grow to `lowest` are left out.
+    """
+    levels = []
+    last_columns: list[int] = []
+    for size in range(1, top + 1):
+        limit = columns - max(0, lowest - size)
+        if size == 1:
+            pairs = [(0, column) for column in range(limit)]
+        else:
+            pairs = [
+                (index, column)
+                for index, last in enumerate(last_columns)
+                for column in range(last + 1, limit)
+            ]
+        parent = np.array([index for index, _ in pairs], dtype=np.intp)
+        column = np.array([column for _, column in pairs], dtype=np.intp)
+        levels.append((parent, column))
+        last_columns = column.tolist()
+    return levels
 
 
 @lru_cache(maxsize=64)
@@ -236,8 +267,12 @@ class CoverageEngine:
         # positions of the best candidates the last search came across.
         self._candidate_count = comb(v, k)
         self._score_type = _smallest_int(self.max_gain, at_least=np.int16)
+        # _block_limits[b] is at least the highest score in block b of the
+        # scores, where a block is _block_rows candidates.
         self._scores: Optional[np.ndarray] = None
         self._scores_exact = False
+        self._block_limits: Optional[np.ndarray] = None
+        self._block_rows = SCAN_ROWS
         self._leaders = np.zeros(0, dtype=np.int64)
         self._round_leaders: list[tuple[np.ndarray, np.ndarray]] = []
         # Tickets that share at least t numbers with one given m-subset.
@@ -282,63 +317,48 @@ class CoverageEngine:
             return np.zeros((0, self.m), dtype=np.int64)
         return np.concatenate(parts)
 
-    def _position_terms(self, rows: np.ndarray, top: int) -> list[list[np.ndarray]]:
-        """terms[j][p] = C(rows[:, j], p + 1): what column j adds to a colex
-        rank when it is the p-th smallest of the columns chosen (p < top)."""
-        return [
-            [self._binom[rows[:, j], p + 1] for p in range(min(j, top - 1) + 1)]
-            for j in range(rows.shape[1])
-        ]
+    def _pattern_ranks(
+        self, rows: np.ndarray, lowest: int, top: int
+    ) -> Iterator[tuple[int, np.ndarray]]:
+        """For each size from lowest to top, the colex ranks of every choice
+        of that many columns: ranks[pattern, row].
 
-    def _walk_patterns(
-        self,
-        terms: list[list[np.ndarray]],
-        lowest: int,
-        top: int,
-        visit: Callable[[int, np.ndarray], None],
-        scratch: Optional[list[np.ndarray]] = None,
-    ) -> None:
-        """Call visit(size, ranks) for every choice of lowest..top columns.
-
-        ranks holds, per row, the colex rank of the chosen columns.  A
-        pattern's rank is its prefix's rank plus one term, so the patterns
-        are walked as a tree.  With scratch (one array per size) the ranks
-        are written there and are only valid during the visit.
+        A pattern's rank is its prefix's rank plus one term, C(number, size),
+        so each size is built from the one before in a few large array
+        steps.  Large steps matter: they are what lets several threads
+        score at the same time.
         """
-        columns = len(terms)
+        by_column = np.ascontiguousarray(rows.T)
+        ranks: Optional[np.ndarray] = None
+        levels = _pattern_levels(rows.shape[1], lowest, top)
+        for size, (parent, column) in enumerate(levels, start=1):
+            terms = self._binom[by_column, size]
+            if ranks is None:
+                ranks = terms[column]
+            else:
+                ranks = ranks[parent]
+                ranks += terms[column]
+            if size >= lowest:
+                yield size, ranks
 
-        def extend(prefix: Optional[np.ndarray], size: int, start: int) -> None:
-            # Columns too late to still reach lowest are skipped.
-            for column in range(start, columns - max(0, lowest - size)):
-                term = terms[column][size - 1]
-                if prefix is None:
-                    ranks = term
-                else:
-                    ranks = np.add(prefix, term, out=scratch[size - 1] if scratch else None)
-                if size >= lowest:
-                    visit(size, ranks)
-                if size < top:
-                    extend(ranks, size + 1, column + 1)
-
-        extend(None, 1, 0)
+    def _pattern_step(self, columns: int, lowest: int, top: int) -> int:
+        """Rows to rank at a time so the rank arrays stay near PATTERN_CELLS."""
+        widest = max(column.size for _, column in _pattern_levels(columns, lowest, top))
+        return max(1, PATTERN_CELLS // widest)
 
     def _adjust_tables(self, rows: np.ndarray, delta: int) -> None:
         """Add delta to every table entry whose subset lies inside one of rows."""
         if not rows.shape[0] or not self._tables:
             return
-        ranks_by_size: dict[int, list[np.ndarray]] = {s: [] for s in self._tables}
-        self._walk_patterns(
-            self._position_terms(rows, self.m - 1),
-            self.t,
-            self.m - 1,
-            lambda size, ranks: ranks_by_size[size].append(ranks),
-        )
-        for s, table in self._tables.items():
-            ranks = np.concatenate(ranks_by_size[s])
-            if ranks.size * 4 >= table.size:
-                table += (delta * np.bincount(ranks, minlength=table.size)).astype(table.dtype)
-            else:
-                np.add.at(table, ranks, delta)
+        step = self._pattern_step(self.m, self.t, self.m - 1)
+        for start in range(0, rows.shape[0], step):
+            for size, ranks in self._pattern_ranks(rows[start:start + step], self.t, self.m - 1):
+                table = self._tables[size]
+                if ranks.size * 4 >= table.size:
+                    counts = np.bincount(ranks.ravel(), minlength=table.size)
+                    table += (delta * counts).astype(table.dtype)
+                else:
+                    np.add.at(table, ranks.ravel(), delta)
 
     def _tickets_hitting(self, rows: np.ndarray) -> np.ndarray:
         """Positions (in numerical order) of every ticket sharing at least t
@@ -384,6 +404,9 @@ class CoverageEngine:
             else:
                 self._scores = None
             return
+        if delta > 0:
+            # Scores are about to rise; max_gain is the only limit still known.
+            self._block_limits[:] = self.max_gain
         step = max(1, BATCH_ROWS // self._tickets_per_subset)
         for start in range(0, rows.shape[0], step):
             positions = self._tickets_hitting(rows[start:start + step])
@@ -431,20 +454,17 @@ class CoverageEngine:
         if not self.track_tables:
             raise EngineError("This engine was created without scoring tables.")
         candidates = np.asarray(candidates)
-        rows, k = candidates.shape
         lowest, top = min(self.sizes), max(self.sizes)
         tables = {s: self._tables[s] if s < self.m else self._uncovered_flag for s in self.sizes}
-        partial = {s: np.zeros(rows, dtype=np.int64) for s in self.sizes}
-
-        def visit(size: int, ranks: np.ndarray) -> None:
-            partial[size] += tables[size][ranks]
-
-        scratch = [np.empty(rows, dtype=np.int32) for _ in range(top)]
-        self._walk_patterns(self._position_terms(candidates, top), lowest, top, visit, scratch)
-        total = np.zeros(rows, dtype=np.int64)
-        for s in self.sizes:
-            coefficient = comb(s - 1, self.t - 1) * (1 if (s - self.t) % 2 == 0 else -1)
-            total += coefficient * partial[s]
+        coefficients = {
+            s: comb(s - 1, self.t - 1) * (1 if (s - self.t) % 2 == 0 else -1) for s in self.sizes
+        }
+        total = np.zeros(candidates.shape[0], dtype=np.int64)
+        step = self._pattern_step(candidates.shape[1], lowest, top)
+        for start in range(0, candidates.shape[0], step):
+            part = total[start:start + step]
+            for size, ranks in self._pattern_ranks(candidates[start:start + step], lowest, top):
+                part += coefficients[size] * tables[size][ranks].sum(axis=0, dtype=np.int64)
         return total
 
     def gain(self, ticket: Sequence[int]) -> int:
@@ -467,6 +487,9 @@ class CoverageEngine:
                 # every ticket really does.
                 self._scores = np.full(self._candidate_count, self.max_gain, self._score_type)
                 self._scores_exact = self.uncovered == self.total
+                self._block_rows = SCAN_ROWS
+                blocks = -(-self._candidate_count // self._block_rows)
+                self._block_limits = np.full(blocks, self.max_gain, dtype=np.int64)
             except MemoryError:
                 self._scores = None
         if self._scores is None:
@@ -553,7 +576,8 @@ class CoverageEngine:
         raises a gain.  So only candidates whose limit reaches the best
         exact gain found so far have to be scored again.  The best
         candidates of the previous search are scored first, to make that
-        bar high from the start.
+        bar high from the start, and blocks of candidates whose highest
+        limit is below the bar are skipped without being read.
         """
         scores = self._scores
         if self._scores_exact:
@@ -564,20 +588,42 @@ class CoverageEngine:
             self._round_leaders = []
             best, first = self._verify(self._leaders, 0, -1) if self._leaders.size else (0, -1)
             scored = 0
-            for start in range(0, scores.size, SCAN_ROWS):
+            limits, rows = self._block_limits, self._block_rows
+            # Positions to score are gathered over several blocks, so that
+            # each scoring run is big enough to use every thread.
+            wave = SCORE_ROWS * SCORE_THREADS
+            waiting: list[tuple[int, np.ndarray]] = []
+            waiting_rows = 0
+
+            def score_waiting() -> None:
+                nonlocal best, first, scored, waiting, waiting_rows
+                if waiting:
+                    positions = np.concatenate([found for _, found in waiting])
+                    best, first = self._verify(positions, best, first)
+                    scored += positions.size
+                    for index, _ in waiting:
+                        limits[index] = scores[index * rows:(index + 1) * rows].max()
+                    waiting, waiting_rows = [], 0
+
+            for index, start in enumerate(range(0, scores.size, rows)):
+                # A candidate that can only tie matters if it comes earlier.
+                ties_matter = best > 0 and start < first
+                if limits[index] < best or (limits[index] == best and not ties_matter):
+                    continue
                 if cancel():
                     return None, 0
-                block = scores[start:start + SCAN_ROWS]
-                # A candidate that can only tie matters if it comes earlier.
-                if best and start < first:
-                    positions = np.flatnonzero(block >= best)
-                else:
-                    positions = np.flatnonzero(block > best)
+                block = scores[start:start + rows]
+                positions = np.flatnonzero(block >= best if ties_matter else block > best)
                 if positions.size:
-                    best, first = self._verify(positions + start, best, first)
-                    scored += positions.size
+                    waiting.append((index, positions + start))
+                    waiting_rows += positions.size
+                    if waiting_rows >= wave:
+                        score_waiting()
+                else:
+                    limits[index] = block.max()
                 if progress:
-                    progress(min(1.0, (start + SCAN_ROWS) / scores.size))
+                    progress(min(1.0, (start + rows) / scores.size))
+            score_waiting()
             self._rescored = scored
             self._scores_exact = scored == scores.size
             if self._round_leaders:

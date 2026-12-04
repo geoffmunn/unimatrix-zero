@@ -7,24 +7,31 @@ in the layout the earlier Unimatrix Zero generator used: a header, one
 numbered line per wheel line with the cover reached so far, and a footer.
 A coverage report (see report.py) is added below it; ``--report`` adds or
 refreshes that report on a wheel that was saved earlier.
+
+While a wheel is being built its lines are saved every so often in a
+``.partial.txt`` file next to where the wheel will go.  If the build is
+stopped, running the same command again continues from that file.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import re
 import time
 from typing import Optional, Sequence
 
 from . import __version__
-from .cover import Ticket
+from .cover import CoverError, Ticket, parse_cover_text
 from .engine import CoverageEngine, EngineError, validate_parameters
 from .generator import GenerateOptions, drop_unneeded_lines, generate
 from .report import attach_report, build_report, format_report, read_result
 
 RESULTS_DIRECTORY = "results"
-# Seconds between progress messages while a wheel is being built.
+# Seconds between progress messages while a wheel is being built, and
+# between saves of the lines found so far.
 REPORT_INTERVAL = 5.0
+CHECKPOINT_INTERVAL = 60.0
 
 
 def result_file_name(number_range: int, line_length: int, picked: int, guarantee: int) -> str:
@@ -88,19 +95,59 @@ def format_result(
     return "\n".join(header + rows + footer)
 
 
-class _Reporter:
-    """Prints how far the wheel has got, at most every REPORT_INTERVAL seconds."""
+def checkpoint_path(results_path: str) -> str:
+    """Where the lines of an unfinished build of results_path are kept."""
+    return os.path.splitext(results_path)[0] + ".partial.txt"
 
-    def __init__(self) -> None:
-        self.lines = 0
-        self.last_report = time.monotonic()
+
+def save_checkpoint(path: str, tickets: Sequence[Ticket], seconds: float) -> None:
+    """Save an unfinished wheel: the time spent so far, then one line per row."""
+    rows = [" ".join(str(number + 1) for number in ticket) for ticket in tickets]
+    text = "\n".join(["; unfinished wheel - run the same command again to continue",
+                      f"; seconds so far: {seconds:.2f}", *rows]) + "\n"
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path + ".tmp", "w") as file:
+        file.write(text)
+    os.replace(path + ".tmp", path)          # never leaves a half-written file
+
+
+def load_checkpoint(path: str, number_range: int, line_length: int) -> tuple[list[Ticket], float]:
+    """The lines and seconds of a saved unfinished wheel; raises CoverError if unusable."""
+    with open(path) as file:
+        text = file.read()
+    tickets, _ = parse_cover_text(text)
+    if any(len(ticket) != line_length or ticket[-1] >= number_range for ticket in tickets):
+        raise CoverError(f"its lines are not {line_length} numbers from 1 to {number_range}")
+    spent = re.search(r"^; seconds so far: ([\d.]+)$", text, re.MULTILINE)
+    return tickets, float(spent.group(1)) if spent else 0.0
+
+
+class _Progress:
+    """Follows a build: prints how far it has got and saves its lines now and then."""
+
+    def __init__(self, tickets: list[Ticket], path: str, seconds_before: float) -> None:
+        self.tickets = tickets            # the list generate() is filling
+        self.path = path
+        self.started = time.monotonic() - seconds_before
+        self.last_report = self.last_save = time.monotonic()
+
+    @property
+    def seconds(self) -> float:
+        return time.monotonic() - self.started
+
+    def save(self) -> None:
+        self.last_save = time.monotonic()
+        save_checkpoint(self.path, self.tickets, self.seconds)
 
     def emit(self, event: str, *payload: object) -> None:
-        if event == "ticket":
-            self.lines += 1
-        elif event == "status" and time.monotonic() - self.last_report >= REPORT_INTERVAL:
-            self.last_report = time.monotonic()
-            print(f"{self.lines} lines, {payload[1]:.2f}% covered", flush=True)
+        if event != "status":
+            return
+        now = time.monotonic()
+        if now - self.last_report >= REPORT_INTERVAL:
+            self.last_report = now
+            print(f"{len(self.tickets)} lines, {payload[1]:.2f}% covered", flush=True)
+        if now - self.last_save >= CHECKPOINT_INTERVAL:
+            self.save()
 
 
 def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
@@ -122,6 +169,10 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--overwrite", action="store_true", help="replace the results file if it already exists"
+    )
+    parser.add_argument(
+        "--restart", action="store_true",
+        help="start again from nothing even if an unfinished build of this wheel was saved",
     )
     parser.add_argument(
         "--report", action="store_true",
@@ -177,18 +228,33 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
 
     parameters = (options.range, options.line_length, options.guarantee, options.picked)
     tickets: list[Ticket] = []
-    started = time.time()
+    seconds_before = 0.0
+    partial = checkpoint_path(path)
+    if os.path.isfile(partial) and not options.restart:
+        try:
+            tickets, seconds_before = load_checkpoint(partial, options.range, options.line_length)
+        except (CoverError, OSError) as error:
+            print(f"Cannot continue from {partial}: {error}. Use --restart to start again.")
+            return 1
+        print(f"Continuing from {len(tickets)} lines saved earlier in {partial}")
+
+    progress = _Progress(tickets, partial, seconds_before)
     try:
         generate(
-            parameters, tickets, [], GenerateOptions(auto_optimize=options.optimise),
-            _Reporter().emit, lambda: False,
+            parameters, tickets, [False] * len(tickets),
+            GenerateOptions(auto_optimize=options.optimise), progress.emit, lambda: False,
         )
         if options.optimise:
             tickets = drop_unneeded_lines(parameters, tickets)
     except EngineError as error:
         print(f"Cannot build this wheel: {error}")
         return 1
-    seconds = time.time() - started
+    except KeyboardInterrupt:
+        progress.save()
+        print(f"Stopped with {len(tickets)} lines, saved in {partial}.")
+        print("Run the same command again to continue.")
+        return 130
+    seconds = progress.seconds
 
     text = format_result(*wheel, tickets, seconds)
     if not options.no_report:
@@ -198,6 +264,8 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     os.makedirs(options.results, exist_ok=True)
     with open(path, "w") as file:
         file.write(text)
+    if os.path.isfile(partial):
+        os.remove(partial)
     print(f"Total lines: {len(tickets)}")
     print(f"Written to file {path}")
     return 0

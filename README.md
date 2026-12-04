@@ -27,9 +27,20 @@ and seconds).
 |--------|--------|
 | `--optimise` (or `--optimize`) | Run the wheel optimizer as lines are added, then drop lines the finished wheel does not need. Slower, usually fewer lines; not practical for very large wheels. |
 | `--overwrite` | Replace the results file if it already exists (otherwise nothing is built). |
+| `--restart` | Start again from nothing even if an unfinished build of this wheel was saved (see below). |
 | `--report` | Build nothing: add a coverage report to the wheel already saved for these numbers, replacing any report it has. |
 | `--no-report` | Save a new wheel without a coverage report. |
 | `--results DIRECTORY` | Save somewhere other than `results`. |
+
+### Long builds
+
+While a wheel is being built, the lines found so far are saved about once a
+minute in `results/Wheel … .partial.txt`, and again if the build is stopped with
+Ctrl+C. Running the same command again continues from those lines (the first
+line after continuing takes longer, because the scores have to be worked out
+again). The file is removed when the wheel is finished. With full search the
+finished wheel is the same as one built without stopping; with `--optimise` it
+can differ, because the optimizer is random.
 
 ### Coverage report
 
@@ -105,7 +116,10 @@ Find, and the optimizer's advanced ("heating") options.
   (four when one line can cover more than 32,767 combinations), and up to 3 GB is
   used for them. 40/10/6/5 has 848 million candidate lines and needs about 1.7 GB.
   Beyond 3 GB the search scores every candidate each round instead, which is far
-  slower.
+  slower. The scores are kept in blocks with the highest score of each block
+  noted, so a round only reads the blocks that could hold the next line. A wheel
+  this size still needs that memory to be really free: if the machine starts
+  swapping, the build slows to a crawl.
 - The engine keeps one entry per picked combination, so generation is refused when
   that would need more than about 1.5 GB (for example Range 99 with Picked 6). Test
   still works there, by streaming through the combinations.
