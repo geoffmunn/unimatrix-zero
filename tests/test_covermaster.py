@@ -11,6 +11,7 @@ import pytest
 
 import covermaster
 import covermaster.engine as engine_module
+import covermaster.report as report_module
 from covermaster import cli
 from covermaster.cover import Cover, CoverError, parse_cover_text
 from covermaster.engine import (
@@ -397,7 +398,7 @@ def test_drop_unneeded_lines_keeps_the_cover_complete():
 
 def _example_result():
     """An earlier generator's results file: (range, line length, picked, cover, text)."""
-    path = os.path.join(os.path.dirname(__file__), "data", "Combo 10 6 4 4.txt")
+    path = os.path.join(os.path.dirname(__file__), "data", "Wheel 10 6 4 4.txt")
     with open(path) as file:
         return 10, 6, 4, 4, file.read()
 
@@ -413,13 +414,22 @@ def test_result_file_matches_the_earlier_layout():
 
     assert without_run_details(text) == without_run_details(example)
     assert f"Version: {covermaster.__version__}" in text.splitlines()
-    assert text.endswith("Time taken: 1.5")
+    assert text.endswith("Time taken: 1.5 seconds")
+
+
+@pytest.mark.parametrize("seconds,text", [
+    (0.2518, "0.25 seconds"), (1, "1 second"), (59.4, "59.4 seconds"),
+    (59.999, "1 minute, 0 seconds"), (61, "1 minute, 1 second"), (922.37, "15 minutes, 22 seconds"),
+    (3600, "1 hour, 0 minutes, 0 seconds"), (8682.69, "2 hours, 24 minutes, 43 seconds"),
+])
+def test_time_taken_is_written_in_words(seconds, text):
+    assert cli.format_duration(seconds) == text
 
 
 def test_command_line_writes_a_complete_wheel(tmp_path, capsys):
     arguments = ["10", "6", "5", "4", "--results", str(tmp_path)]
     assert cli.main(arguments) == 0
-    path = tmp_path / "Combo 10 6 5 4.txt"
+    path = tmp_path / "Wheel 10 6 5 4.txt"
     plain = path.read_text()
     # range 10, line length 6, picked 5, guarantee 4 -> engine order (10, 6, 4, 5)
     lines = [tuple(int(n) - 1 for n in row.split(": ")[1].split())
@@ -440,3 +450,50 @@ def test_command_line_rejects_impossible_wheels(tmp_path, capsys):
         cli.main(["10", "6", "5", "7", "--results", str(tmp_path)])
     assert "Guarantee cannot be more than" in capsys.readouterr().err
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("v,k,t,m,count", [(9, 4, 2, 3, 4), (10, 5, 3, 4, 6), (8, 3, 3, 4, 9), (10, 6, 5, 7, 4)])
+def test_coverage_report_matches_brute_force(v, k, t, m, count, monkeypatch):
+    monkeypatch.setattr(report_module, "REPORT_CELLS", 50)       # several batches
+    tickets = random_tickets(v, k, count, seed=4)
+    tickets.append(tickets[0])
+    result = report_module.build_report(v, k, m, t, tickets)
+    expected = []
+    for size in range(2, m + 1):
+        right = [[len(set(combination) & set(ticket)) for ticket in tickets]
+                 for combination in itertools.combinations(range(v), size)]
+        for needed in range(2, min(size, t) + 1):
+            lines = [sum(1 for hits in row if hits >= needed) for row in right]
+            expected.append((needed, size, len(lines), sum(1 for n in lines if n), max(lines), min(lines), sum(lines)))
+    assert [(r.needed, r.picked, r.tested, r.covered, r.most, r.fewest, r.total) for r in result.rows] == expected
+    assert result.best_match == [sum(1 for row in right if max(row) == n) for n in range(m + 1)]
+    assert result.guarantee_met == (count_uncovered(v, k, t, m, tickets) == 0)
+    assert result.duplicate_lines == len(tickets) - len(set(tickets)) >= 1
+    assert result.number_use == [sum(1 for ticket in tickets if n in ticket) for n in range(v)]
+
+
+def test_report_is_attached_once_and_says_whether_the_guarantee_holds(tmp_path, capsys):
+    arguments = ["9", "4", "3", "2", "--results", str(tmp_path)]
+    assert cli.main(arguments + ["--report"]) == 1                # nothing saved yet
+    assert cli.main(arguments + ["--no-report"]) == 0
+    path = tmp_path / "Wheel 9 4 3 2.txt"
+    plain = path.read_text()
+    assert "Coverage report" not in plain
+    assert cli.main(arguments + ["--report"]) == 0
+    assert cli.main(arguments + ["--report"]) == 0                # refreshed, not repeated
+    reported = path.read_text()
+    assert reported.startswith(plain + "\n*****\nCoverage report")
+    assert reported.count("Coverage report") == 1
+    assert "Guarantee MET" in reported and "2 if 3 | 84 " in reported
+
+    # Without its last line the wheel no longer covers everything.
+    rows = plain.splitlines()
+    last = max(i for i, row in enumerate(rows) if re.match(r"\d+ \(", row))
+    path.write_text("\n".join(rows[:last] + rows[last + 1:]))
+    assert cli.main(arguments + ["--report"]) == 0
+    assert "Guarantee NOT MET" in path.read_text()
+
+
+def test_new_wheels_get_a_report_by_default(tmp_path, capsys):
+    assert cli.main(["8", "3", "4", "3", "--results", str(tmp_path)]) == 0
+    assert "Guarantee MET" in (tmp_path / "Wheel 8 3 4 3.txt").read_text()

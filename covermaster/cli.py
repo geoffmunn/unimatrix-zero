@@ -2,9 +2,11 @@
 
     python -m covermaster RANGE LINE_LENGTH PICKED GUARANTEE [--optimise]
 
-The wheel is written to ``results/Combo RANGE LINE_LENGTH PICKED GUARANTEE.txt``
+The wheel is written to ``results/Wheel RANGE LINE_LENGTH PICKED GUARANTEE.txt``
 in the layout the earlier Unimatrix Zero generator used: a header, one
 numbered line per wheel line with the cover reached so far, and a footer.
+A coverage report (see report.py) is added below it; ``--report`` adds or
+refreshes that report on a wheel that was saved earlier.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from . import __version__
 from .cover import Ticket
 from .engine import CoverageEngine, EngineError, validate_parameters
 from .generator import GenerateOptions, drop_unneeded_lines, generate
+from .report import attach_report, build_report, format_report, read_result
 
 RESULTS_DIRECTORY = "results"
 # Seconds between progress messages while a wheel is being built.
@@ -25,7 +28,23 @@ REPORT_INTERVAL = 5.0
 
 
 def result_file_name(number_range: int, line_length: int, picked: int, guarantee: int) -> str:
-    return f"Combo {number_range} {line_length} {picked} {guarantee}.txt"
+    return f"Wheel {number_range} {line_length} {picked} {guarantee}.txt"
+
+
+def format_duration(seconds: float) -> str:
+    """A time in words: "0.25 seconds", "3 minutes, 1 second", "2 hours, 0 minutes, 9 seconds"."""
+
+    def counted(value: float, unit: str) -> str:
+        return f"{value:g} {unit}" + ("" if value == 1 else "s")
+
+    if round(seconds, 2) < 60:
+        return counted(round(seconds, 2), "second")
+    minutes, whole_seconds = divmod(round(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    parts = [counted(minutes, "minute"), counted(whole_seconds, "second")]
+    if hours:
+        parts.insert(0, counted(hours, "hour"))
+    return ", ".join(parts)
 
 
 def cover_after_each_line(
@@ -65,7 +84,7 @@ def format_result(
         "",
         "*****",
     ]
-    footer = ["*****", f"Total number of lines: {len(tickets)}", f"Time taken: {seconds}"]
+    footer = ["*****", f"Total number of lines: {len(tickets)}", f"Time taken: {format_duration(seconds)}"]
     return "\n".join(header + rows + footer)
 
 
@@ -105,6 +124,14 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
         "--overwrite", action="store_true", help="replace the results file if it already exists"
     )
     parser.add_argument(
+        "--report", action="store_true",
+        help="do not build anything: add a coverage report to the wheel already saved for "
+        "these numbers, replacing any report it has",
+    )
+    parser.add_argument(
+        "--no-report", action="store_true", help="save a new wheel without a coverage report"
+    )
+    parser.add_argument(
         "--results", default=RESULTS_DIRECTORY, metavar="DIRECTORY",
         help="directory the wheel is saved in (default: %(default)s)",
     )
@@ -116,10 +143,34 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
     return options
 
 
+def _report_saved_wheel(path: str, wheel: tuple[int, int, int, int]) -> int:
+    """Add a coverage report to the results file at path; returns the exit code."""
+    if not os.path.isfile(path):
+        print(f"{path} does not exist; build the wheel first.")
+        return 1
+    with open(path) as file:
+        text = file.read()
+    _, tickets = read_result(text)
+    number_range, line_length = wheel[:2]
+    if not tickets or any(
+        len(set(ticket)) != line_length or ticket[-1] >= number_range for ticket in tickets
+    ):
+        print(f"{path} does not hold a wheel of {line_length}-number lines from 1 to {number_range}.")
+        return 1
+    report = build_report(*wheel, tickets)
+    with open(path, "w") as file:
+        file.write(attach_report(text, report))
+    print(format_report(report))
+    print(f"Report added to {path}")
+    return 0
+
+
 def main(arguments: Optional[Sequence[str]] = None) -> int:
     options = _parse(arguments)
     wheel = (options.range, options.line_length, options.picked, options.guarantee)
     path = os.path.join(options.results, result_file_name(*wheel))
+    if options.report:
+        return _report_saved_wheel(path, wheel)
     if os.path.isfile(path) and not options.overwrite:
         print(f"{path} already exists; use --overwrite to replace it.")
         return 1
@@ -139,9 +190,14 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         return 1
     seconds = time.time() - started
 
+    text = format_result(*wheel, tickets, seconds)
+    if not options.no_report:
+        report = build_report(*wheel, tickets)
+        text = attach_report(text, report)
+        print(format_report(report))
     os.makedirs(options.results, exist_ok=True)
     with open(path, "w") as file:
-        file.write(format_result(*wheel, tickets, seconds))
+        file.write(text)
     print(f"Total lines: {len(tickets)}")
     print(f"Written to file {path}")
     return 0

@@ -1,0 +1,209 @@
+"""Coverage report for a finished wheel, attached to its results file.
+
+The report checks the wheel from scratch, without the generator's own
+bookkeeping: for every way of picking B numbers from the range (B from 2 up
+to the wheel's picked count) it counts the lines that have at least A of
+them (A from 2 up to the guarantee).  Each "A if B" row then says how many
+of those combinations have such a line, and how many lines the best, worst
+and average combination has.
+"""
+
+from __future__ import annotations
+
+import itertools
+import re
+from dataclasses import dataclass, field
+from math import comb
+from typing import Sequence
+
+import numpy as np
+
+from . import __version__
+from .cover import Ticket
+from .engine import SCORE_THREADS, _score_pool, lex_batches
+
+REPORT_MARKER = "*****\nCoverage report"
+# Line-by-combination cells compared at a time (one byte each, per thread).
+REPORT_CELLS = 16_000_000
+
+_ROW = re.compile(r"\d+ \([\d.]+%\): ([\d ]+)$")
+
+
+@dataclass
+class HitRow:
+    """Lines with at least `needed` numbers right, over every `picked`-combination."""
+
+    needed: int
+    picked: int
+    tested: int = 0          # combinations of `picked` numbers from the range
+    covered: int = 0         # ... that have at least one such line
+    most: int = 0            # such lines for the best combination
+    fewest: int = -1         # such lines for the worst combination
+    total: int = 0           # such lines summed over all combinations
+
+    @property
+    def percent(self) -> float:
+        return self.covered / self.tested * 100.0
+
+    @property
+    def average(self) -> float:
+        return self.total / self.tested
+
+
+@dataclass
+class CoverageReport:
+    number_range: int
+    line_length: int
+    picked: int
+    guarantee: int
+    line_count: int
+    rows: list[HitRow] = field(default_factory=list)
+    # best_match[n] = combinations of `picked` numbers whose best line has n right.
+    best_match: list[int] = field(default_factory=list)
+    # number_use[n] = lines that number n + 1 is on.
+    number_use: list[int] = field(default_factory=list)
+    duplicate_lines: int = 0
+
+    @property
+    def guarantee_row(self) -> HitRow:
+        return next(
+            row for row in self.rows
+            if (row.needed, row.picked) == (self.guarantee, self.picked)
+        )
+
+    @property
+    def guarantee_met(self) -> bool:
+        return self.guarantee_row.covered == self.guarantee_row.tested
+
+
+def build_report(
+    number_range: int, line_length: int, picked: int, guarantee: int, tickets: Sequence[Ticket]
+) -> CoverageReport:
+    """Check the wheel (zero-based tickets) against every combination."""
+    report = CoverageReport(number_range, line_length, picked, guarantee, len(tickets))
+    report.duplicate_lines = len(tickets) - len(set(tickets))
+    # on_line[number, line] = 1 when the number is on the line.
+    on_line = np.zeros((number_range, max(1, len(tickets))), dtype=np.uint8)
+    for index, ticket in enumerate(tickets):
+        on_line[list(ticket), index] = 1
+    report.number_use = [int(count) for count in on_line.sum(axis=1)] if tickets else [0] * number_range
+    batch_rows = max(1, REPORT_CELLS // on_line.shape[1])
+
+    for size in range(2, picked + 1):
+        needs = range(2, min(size, guarantee) + 1)
+        rows = {needed: HitRow(needed, size, tested=comb(number_range, size)) for needed in needs}
+        best_match = np.zeros(size + 1, dtype=np.int64)
+
+        def measure(batch: np.ndarray) -> tuple[dict[int, np.ndarray], np.ndarray]:
+            """Per combination in the batch: lines with each needed count, and the best line."""
+            right = np.zeros((batch.shape[0], on_line.shape[1]), dtype=np.uint8)
+            for column in range(size):
+                right += on_line[batch[:, column]]
+            lines = {needed: np.count_nonzero(right >= needed, axis=1) for needed in needs}
+            return lines, np.bincount(right.max(axis=1), minlength=size + 1)
+
+        batches = lex_batches(number_range, size, batch_rows)
+        while True:
+            wave = list(itertools.islice(batches, SCORE_THREADS))
+            if not wave:
+                break
+            for lines, best in _score_pool().map(measure, wave):
+                best_match += best
+                for needed, row in rows.items():
+                    counts = lines[needed]
+                    row.covered += int(np.count_nonzero(counts))
+                    row.most = max(row.most, int(counts.max()))
+                    row.fewest = int(counts.min()) if row.fewest < 0 else min(row.fewest, int(counts.min()))
+                    row.total += int(counts.sum())
+        report.rows.extend(rows.values())
+        if size == picked:
+            report.best_match = [int(count) for count in best_match]
+    return report
+
+
+def _table(headings: Sequence[str], body: Sequence[Sequence[str]]) -> list[str]:
+    widths = [max(len(heading), *(len(row[i]) for row in body)) for i, heading in enumerate(headings)]
+
+    def line(cells: Sequence[str]) -> str:
+        return " | ".join(cell.ljust(width) for cell, width in zip(cells, widths)) + " |"
+
+    bar = "-" * len(line(headings))
+    return [line(headings), bar, *(line(row) for row in body), bar]
+
+
+def format_report(report: CoverageReport) -> str:
+    """The report as text, starting with the line of stars that separates it."""
+    row = report.guarantee_row
+    promise = (
+        f"at least {report.guarantee} right on one line when "
+        f"{report.picked} numbers are picked from 1 to {report.number_range}"
+    )
+    if report.guarantee_met:
+        verdict = f"Guarantee MET: {promise}, for all {row.tested} combinations."
+    else:
+        verdict = (
+            f"Guarantee NOT MET: {promise}. {row.tested - row.covered} of {row.tested} "
+            f"combinations have no such line."
+        )
+    table = _table(
+        ["Hits", "Tested", "Covered", "Percent", "Most hits", "Fewest hits", "Average hits"],
+        [
+            [
+                f"{item.needed} if {item.picked}", str(item.tested), str(item.covered),
+                f"{item.percent:.2f}", str(item.most), str(item.fewest), f"{item.average:.2f}",
+            ]
+            for item in report.rows
+        ],
+    )
+    best = [
+        f"  {right} right: {count} ({count / row.tested * 100:.2f}%)"
+        for right, count in enumerate(report.best_match)
+        if count
+    ]
+    use = report.number_use
+    numbers = [
+        f"  {' '.join(f'{number}:{count}' for number, count in group)}"
+        for group in _groups(list(enumerate(use, start=1)), 10)
+    ]
+    text = [
+        "*****",
+        f"Coverage report (version: {__version__})",
+        "",
+        verdict,
+        "",
+        *table,
+        "",
+        '"A if B": lines with at least A numbers right when B numbers are picked.',
+        "Tested: every combination of B numbers from the range.",
+        "Covered: combinations that have at least one such line.",
+        "Most / Fewest / Average hits: such lines for the best, worst and average combination.",
+        "",
+        f"Best line for each combination of {report.picked} picked numbers:",
+        *best,
+        "",
+        f"Lines: {report.line_count} ({report.duplicate_lines} repeated)",
+        f"Lines each number is on (fewest {min(use)}, most {max(use)}):",
+        *numbers,
+    ]
+    return "\n".join(text)
+
+
+def _groups(items: list, size: int) -> list[list]:
+    return [items[start:start + size] for start in range(0, len(items), size)]
+
+
+def read_result(text: str) -> tuple[str, list[Ticket]]:
+    """Split a results file into its text without any report, and its lines."""
+    wheel = text.split("\n" + REPORT_MARKER)[0].rstrip("\n")
+    tickets = []
+    for row in wheel.splitlines():
+        found = _ROW.match(row.strip())
+        if found:
+            tickets.append(tuple(sorted(int(number) - 1 for number in found.group(1).split())))
+    return wheel, tickets
+
+
+def attach_report(text: str, report: CoverageReport) -> str:
+    """The results text with the report added, replacing one already there."""
+    wheel, _ = read_result(text)
+    return wheel + "\n" + format_report(report)

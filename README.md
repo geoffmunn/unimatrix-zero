@@ -18,15 +18,34 @@ Tests: `python -m pytest tests`
     python -m covermaster RANGE LINE_LENGTH PICKED GUARANTEE [--optimise]
 
 For example `python -m covermaster 10 6 4 4 --optimise`. The wheel is built with
-full search and saved as `results/Combo 10 6 4 4.txt`, in the same layout as the
+full search and saved as `results/Wheel 10 6 4 4.txt`, in the same layout as the
 earlier Unimatrix Zero results: a header, one numbered line per wheel line with
-the cover reached so far, the line count and the time taken.
+the cover reached so far, the line count and the time taken (in hours, minutes
+and seconds).
 
 | Option | Effect |
 |--------|--------|
 | `--optimise` (or `--optimize`) | Run the wheel optimizer as lines are added, then drop lines the finished wheel does not need. Slower, usually fewer lines; not practical for very large wheels. |
 | `--overwrite` | Replace the results file if it already exists (otherwise nothing is built). |
+| `--report` | Build nothing: add a coverage report to the wheel already saved for these numbers, replacing any report it has. |
+| `--no-report` | Save a new wheel without a coverage report. |
 | `--results DIRECTORY` | Save somewhere other than `results`. |
+
+### Coverage report
+
+A new wheel gets a coverage report below its lines, and `--report` adds one to a
+wheel saved earlier (including files from the old generator), for example
+`python -m covermaster 10 6 4 4 --report`. The report re-checks the wheel from
+its saved lines, independently of the generator:
+
+- whether the guarantee is met, and if not how many combinations miss it;
+- an "A if B" table: for every combination of B picked numbers (B from 2 to
+  Picked), the lines with at least A right (A from 2 to Guarantee) - how many
+  combinations have such a line, and how many such lines the best, worst and
+  average combination has;
+- how many combinations have their best line at each number right;
+- how many lines there are, how many are repeated, and how many lines each
+  number is on.
 
 ## The model
 
