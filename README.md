@@ -25,8 +25,8 @@ and seconds).
 
 | Option | Effect |
 |--------|--------|
-| `--optimise` (or `--optimize`) | After building the wheel, try to make it smaller (see below). Slower, usually fewer lines. |
-| `--optimise-seconds SECONDS` | How long `--optimise` tries to do without each further line before giving up (default 30). |
+| `--optimise` (or `--optimize`) | After building the wheel, try to make it smaller (see below). Slower, usually fewer lines. If the wheel is already saved, that wheel is made smaller instead of being built again. |
+| `--optimise-seconds SECONDS` | How long each attempt of `--optimise` to do without more lines may take (default 30). |
 | `--overwrite` | Replace the results file if it already exists (otherwise nothing is built). |
 | `--restart` | Start again from nothing even if an unfinished build of this wheel was saved (see below). |
 | `--report` | Build nothing: add a coverage report to the wheel already saved for these numbers, replacing any report it has. |
@@ -39,7 +39,7 @@ Full search adds the best line it can find each time, which rarely gives the
 smallest wheel. `--optimise` then works on the finished wheel:
 
 1. lines the wheel is just as complete without are dropped;
-2. one more line is taken out, and the numbers on the remaining lines are
+2. lines are taken out, and the numbers on the remaining lines are
    rearranged by simulated annealing until everything is covered again. Unlike
    the Wheel Optimizer in the window, annealing sometimes accepts a change for the
    worse, which lets it get out of dead ends. Half of the changes it tries are
@@ -47,8 +47,17 @@ smallest wheel. `--optimise` then works on the finished wheel:
    already has several of its numbers, and swaps in one more. The rest are
    random. Without the aimed changes a large wheel hardly ever gets repaired,
    because a random change rarely touches the few combinations left;
-3. step 2 repeats until it fails within `--optimise-seconds`, or the wheel reaches
-   the fewest lines any wheel could have.
+3. step 2 repeats, starting with one line and taking out twice as many after
+   every success (1, 2, 4, ...), so a wheel with a lot to lose loses it quickly.
+   After a failure within `--optimise-seconds` it tries half as many and stops
+   increasing; it ends when it cannot do without a single line, or the wheel
+   reaches the fewest lines any wheel could have.
+
+If the wheel is already saved in `results`, `--optimise` does not build it again:
+it starts from the saved wheel and replaces the file only if it finds a smaller
+one, so a wheel can be given more time whenever you like (`--overwrite` builds it
+again from nothing). Ctrl+C while optimising stops and saves the smallest wheel
+found so far. The annealing runs in compiled loops when numba is installed.
 
 For example 10/6/4/4 comes out of full search with 23 lines and is reduced to 20,
 the true minimum, and 22/7/7/5 goes from 276 lines to about 270. The result is always a complete wheel, but it differs from run

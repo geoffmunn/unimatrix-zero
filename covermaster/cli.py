@@ -98,6 +98,29 @@ def format_result(
     return "\n".join(header + rows + footer)
 
 
+def parse_duration(text: str) -> float:
+    """Seconds in a time written by format_duration (0 if it cannot be read)."""
+    units = {"hour": 3600.0, "minute": 60.0, "second": 1.0}
+    return sum(
+        float(value) * units[unit]
+        for value, unit in re.findall(r"([\d.]+) (hour|minute|second)s?", text)
+    )
+
+
+def load_saved_wheel(path: str, number_range: int, line_length: int) -> tuple[list[Ticket], float]:
+    """The lines of a results file and the time it says they took; raises
+    CoverError if it does not hold a wheel of this shape."""
+    with open(path) as file:
+        text = file.read()
+    wheel_text, tickets = read_result(text)
+    if not tickets or any(
+        len(set(ticket)) != line_length or ticket[-1] >= number_range for ticket in tickets
+    ):
+        raise CoverError(f"it does not hold a wheel of {line_length}-number lines from 1 to {number_range}")
+    taken = re.search(r"^Time taken: (.*)$", wheel_text, re.MULTILINE)
+    return tickets, parse_duration(taken.group(1)) if taken else 0.0
+
+
 def checkpoint_path(results_path: str) -> str:
     """Where the lines of an unfinished build of results_path are kept."""
     return os.path.splitext(results_path)[0] + ".partial.txt"
@@ -167,17 +190,20 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--optimise", "--optimize", action="store_true", dest="optimise",
-        help="after building the wheel, try to make it smaller: take a line out, rearrange "
-        "the rest until everything is covered again, and repeat (slower, usually fewer lines)",
+        help="after building the wheel, try to make it smaller: take lines out, rearrange "
+        "the rest until everything is covered again, and repeat (slower, usually fewer "
+        "lines). If the wheel is already saved, it is not built again: the saved wheel is "
+        "made smaller. Ctrl+C stops and saves the smallest wheel found so far",
     )
     parser.add_argument(
         "--optimise-seconds", "--optimize-seconds", type=float, default=OPTIMISE_SECONDS,
         dest="optimise_seconds", metavar="SECONDS",
-        help="with --optimise: how long to try to do without each further line before "
-        "giving up (default: %(default)g)",
+        help="with --optimise: how long each attempt to do without more lines may take "
+        "(default: %(default)g)",
     )
     parser.add_argument(
-        "--overwrite", action="store_true", help="replace the results file if it already exists"
+        "--overwrite", action="store_true",
+        help="build the wheel again and replace the results file if it already exists"
     )
     parser.add_argument(
         "--restart", action="store_true",
@@ -231,15 +257,28 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     path = os.path.join(options.results, result_file_name(*wheel))
     if options.report:
         return _report_saved_wheel(path, wheel)
-    if os.path.isfile(path) and not options.overwrite:
-        print(f"{path} already exists; use --overwrite to replace it.")
+    saved = os.path.isfile(path) and not options.overwrite
+    if saved and not options.optimise:
+        print(f"{path} already exists; use --optimise to make that wheel smaller, "
+              "or --overwrite to build it again.")
         return 1
 
     parameters = (options.range, options.line_length, options.guarantee, options.picked)
     tickets: list[Ticket] = []
     seconds_before = 0.0
     partial = checkpoint_path(path)
-    if os.path.isfile(partial) and not options.restart:
+    lines_saved = 0
+    if saved:
+        try:
+            tickets, seconds_before = load_saved_wheel(path, options.range, options.line_length)
+        except (CoverError, OSError) as error:
+            print(f"Cannot make {path} smaller: {error}. Use --overwrite to build it again.")
+            return 1
+        lines_saved = len(tickets)
+        print(f"Starting from the {lines_saved} lines saved in {path}")
+    # An unfinished build, or a smaller wheel from an optimise run that was cut short.
+    continued = os.path.isfile(partial) and not options.restart
+    if continued:
         try:
             tickets, seconds_before = load_checkpoint(partial, options.range, options.line_length)
         except (CoverError, OSError) as error:
@@ -249,10 +288,11 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
 
     progress = _Progress(tickets, partial, seconds_before)
     try:
-        generate(
-            parameters, tickets, [False] * len(tickets), GenerateOptions(),
-            progress.emit, lambda: False,
-        )
+        if continued or not saved:
+            generate(
+                parameters, tickets, [False] * len(tickets), GenerateOptions(),
+                progress.emit, lambda: False,
+            )
         if options.optimise:
             print(f"Complete with {len(tickets)} lines; looking for a smaller wheel", flush=True)
 
@@ -262,7 +302,11 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                 progress.save()
                 print(f"Reduced to {len(wheel)} lines", flush=True)
 
-            tickets[:] = shrink(parameters, tickets, options.optimise_seconds, reduced=reduced)
+            try:
+                tickets[:] = shrink(parameters, tickets, options.optimise_seconds, reduced=reduced)
+            except KeyboardInterrupt:
+                # `tickets` holds the smallest complete wheel found so far.
+                print(f"Stopped; keeping the wheel of {len(tickets)} lines", flush=True)
     except EngineError as error:
         print(f"Cannot build this wheel: {error}")
         return 1
@@ -272,6 +316,11 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         print("Run the same command again to continue.")
         return 130
     seconds = progress.seconds
+    if saved and len(tickets) >= lines_saved:
+        if os.path.isfile(partial):
+            os.remove(partial)
+        print(f"No smaller wheel found; {path} is unchanged.")
+        return 0
 
     text = format_result(*wheel, tickets, seconds)
     if not options.no_report:

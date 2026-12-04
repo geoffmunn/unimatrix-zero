@@ -24,8 +24,16 @@ from typing import Callable, Optional, Sequence
 
 import numpy as np
 
+from . import kernel
 from .cover import Ticket
 from .engine import CancelCheck, CoverageEngine, minimum_lines
+
+# Try the changes in compiled loops (needs numba; see kernel.anneal_moves).
+USE_KERNEL = kernel.available
+# Seconds of compiled changes between looks at the clock, and the most
+# uncovered combinations listed for the aimed changes.
+KERNEL_SLICE_SECONDS = 0.02
+OPEN_LIST_ROWS = 4_000_000
 
 # An annealing run starts at one of these temperatures, taken in turn, and
 # cools to COOLING_RATIO of it.  Which start works depends on the wheel: a
@@ -76,6 +84,8 @@ def anneal(
         return None
 
     chooser = random.Random(int((rng or np.random.default_rng()).integers(2**63)))
+    if USE_KERNEL:
+        return _anneal_compiled(parameters, lines, seconds, chooser, cancel)
     cache: dict[Ticket, np.ndarray] = {}
     cache_limit = max(64, RANK_CACHE_BYTES // (engine.max_gain * 8))
 
@@ -175,6 +185,69 @@ def anneal(
     return None
 
 
+def _counts(parameters: tuple[int, int, int, int], lines: np.ndarray) -> CoverageEngine:
+    """An engine with the given lines (one per row) added."""
+    engine = CoverageEngine(*parameters, track_tables=False)
+    for line in lines:
+        engine.add_ticket(tuple(int(number) for number in line))
+    return engine
+
+
+def _anneal_compiled(
+    parameters: tuple[int, int, int, int],
+    tickets: Sequence[Ticket],
+    seconds: float,
+    chooser: random.Random,
+    cancel: CancelCheck,
+) -> Optional[list[Ticket]]:
+    """anneal() with the changes tried in compiled loops: the same runs and
+    temperatures, many times more changes a second."""
+    pool, _, match, hits = parameters
+    kernel.seed_random(chooser.randrange(2**32))
+    lines = np.array(tickets, dtype=np.int64)
+    best_lines = lines.copy()
+    engine = _counts(parameters, lines)
+    uncovered = best_uncovered = engine.uncovered
+    deadline = time.monotonic() + seconds
+    run_seconds = FIRST_RUN_SECONDS
+    moves = CLOCK_INTERVAL
+    open_ranks = np.empty(min(engine.total, OPEN_LIST_ROWS), dtype=np.int64)
+    restart = True
+    for run in itertools.count():
+        if run and not np.array_equal(lines, best_lines):
+            # Back to the best arrangement so far.
+            lines[:] = best_lines
+            engine = _counts(parameters, lines)
+            uncovered = engine.uncovered
+            restart = True
+        if restart:
+            listed = np.flatnonzero(engine._count == 0)[:open_ranks.size]
+            open_ranks[:listed.size] = listed
+            open_size = listed.size
+            restart = False
+        hot = RUN_TEMPERATURES[run % len(RUN_TEMPERATURES)]
+        run_start = time.monotonic()
+        run_end = min(deadline, run_start + run_seconds)
+        while True:
+            now = time.monotonic()
+            if now >= deadline or cancel():
+                return None
+            if now >= run_end:
+                break
+            temperature = hot * COOLING_RATIO ** ((now - run_start) / (run_end - run_start))
+            uncovered, best_uncovered, open_size = kernel.anneal_moves(
+                lines, engine._count, open_ranks, open_size, moves, temperature, AIMED_SHARE, AIMED_LINES,
+                pool, match, hits, engine._binom, uncovered, best_lines, best_uncovered,
+            )
+            if best_uncovered == 0:
+                return [tuple(int(number) for number in line) for line in best_lines]
+            # Aim for KERNEL_SLICE_SECONDS between looks at the clock.
+            taken = max(time.monotonic() - now, 1e-6)
+            moves = int(min(max(moves * KERNEL_SLICE_SECONDS / taken, 16), 4 * moves, 10_000_000))
+        run_seconds *= 2
+    return None
+
+
 def drop_unneeded_lines(
     parameters: tuple[int, int, int, int], tickets: Sequence[Ticket]
 ) -> list[Ticket]:
@@ -194,8 +267,11 @@ def drop_unneeded_lines(
     return kept
 
 
-def _least_needed(parameters: tuple[int, int, int, int], tickets: Sequence[Ticket]) -> int:
-    """Index of the line whose removal leaves the fewest combinations uncovered."""
+def _least_needed(
+    parameters: tuple[int, int, int, int], tickets: Sequence[Ticket], count: int = 1
+) -> list[int]:
+    """Indices of the `count` lines whose removal (one at a time) leaves the
+    fewest combinations uncovered, least needed first."""
     engine = CoverageEngine(*parameters, track_tables=False)
     for ticket in tickets:
         engine.add_ticket(ticket)
@@ -203,7 +279,7 @@ def _least_needed(parameters: tuple[int, int, int, int], tickets: Sequence[Ticke
     for ticket in tickets:
         losses.append(engine.remove_ticket(ticket))
         engine.add_ticket(ticket)
-    return losses.index(min(losses))
+    return sorted(range(len(tickets)), key=losses.__getitem__)[:count]
 
 
 def shrink(
@@ -216,8 +292,11 @@ def shrink(
 ) -> list[Ticket]:
     """Remove lines from a complete wheel for as long as annealing can repair it.
 
-    Each attempt to do without one more line gets seconds_per_line; the
-    first that fails ends the search.  reduced(wheel) is called with every
+    Each attempt takes some lines out and gets seconds_per_line to repair
+    the wheel.  It starts with one line and takes out twice as many after
+    every success, so a wheel with a lot to lose loses it quickly; after a
+    failure it tries half as many and no longer increases.  A failure with a
+    single line ends the search.  reduced(wheel) is called with every
     smaller complete wheel found.  The wheel returned is always complete
     (given that the one passed in was).
     """
@@ -226,13 +305,20 @@ def shrink(
     if reduced and len(wheel) < len(tickets):
         reduced(wheel)
     floor = minimum_lines(*parameters)
+    batch, growing = 1, True
     while len(wheel) > floor and not cancel():
-        without = list(wheel)
-        del without[_least_needed(parameters, wheel)]
+        batch = min(batch, len(wheel) - floor)
+        removed = set(_least_needed(parameters, wheel, batch))
+        without = [line for index, line in enumerate(wheel) if index not in removed]
         repaired = anneal(parameters, without, seconds_per_line, rng, cancel)
         if repaired is None:
-            break
+            if batch == 1:
+                break
+            batch, growing = batch // 2, False
+            continue
         wheel = drop_unneeded_lines(parameters, repaired)
         if reduced:
             reduced(wheel)
+        if growing:
+            batch *= 2
     return wheel

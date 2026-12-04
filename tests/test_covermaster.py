@@ -584,6 +584,83 @@ def test_aimed_changes_keep_lines_valid_and_repair_a_wheel(monkeypatch):
     assert count_uncovered(*parameters, repaired) == 0
 
 
+def test_annealing_without_compiled_loops_repairs_a_wheel(monkeypatch):
+    import covermaster.anneal as anneal_module
+    monkeypatch.setattr(anneal_module, "USE_KERNEL", False)
+    parameters = (12, 6, 3, 4)
+    tickets: list = []
+    generate(parameters, tickets, [], GenerateOptions(), collect([]), lambda: False)
+    repaired = anneal(parameters, tickets[1:], 20.0, np.random.default_rng(1))
+    assert repaired is not None and len(repaired) == len(tickets) - 1
+    assert count_uncovered(*parameters, repaired) == 0
+
+
+def test_compiled_changes_keep_the_counts_right():
+    # After many changes the cover counts must match a recount from the lines.
+    from covermaster import kernel
+    if not kernel.available:
+        pytest.skip("numba is not installed")
+    import covermaster.anneal as anneal_module
+    for parameters in [(12, 6, 3, 5), (11, 5, 4, 4), (9, 4, 2, 3), (10, 6, 6, 8)]:
+        pool, pick, match, hits = parameters
+        rng = np.random.default_rng(7)
+        lines = np.sort(np.array([rng.permutation(pool)[:pick] for _ in range(6)], dtype=np.int64), axis=1)
+        engine = anneal_module._counts(parameters, lines)
+        best = lines.copy()
+        kernel.seed_random(11)
+        # A short list of uncovered combinations, so that it fills up and is remade.
+        open_ranks = np.flatnonzero(engine._count == 0)[:5].copy()
+        uncovered, best_uncovered, open_size = kernel.anneal_moves(
+            lines, engine._count, open_ranks, open_ranks.size, 2_000, 0.5, 0.5, 4,
+            pool, match, hits, engine._binom, engine.uncovered, best, engine.total,
+        )
+        assert 0 <= open_size <= open_ranks.size
+        assert all(len(set(line)) == pick and list(line) == sorted(line) for line in lines.tolist())
+        recount = anneal_module._counts(parameters, lines)
+        assert np.array_equal(recount._count, engine._count)
+        assert uncovered == recount.uncovered >= best_uncovered
+        assert anneal_module._counts(parameters, best).uncovered == best_uncovered
+
+
+def test_shrink_takes_out_several_lines_at_a_time(monkeypatch):
+    import covermaster.anneal as anneal_module
+    parameters = (10, 6, 4, 4)
+    wheel = [tuple(range(6))] * 40                      # stands in for a wheel; anneal is replaced
+    attempts = []
+
+    def fake_anneal(parameters, tickets, seconds, rng, cancel):
+        attempts.append(len(tickets))
+        return list(tickets) if len(tickets) >= 28 else None
+
+    monkeypatch.setattr(anneal_module, "anneal", fake_anneal)
+    monkeypatch.setattr(anneal_module, "drop_unneeded_lines", lambda parameters, tickets: list(tickets))
+    smaller = shrink(parameters, wheel, 1.0)
+    # 1, 2, 4 lines out; 8 fails; 4 works, then fails; 2 fails; 1 works, then fails.
+    assert attempts == [39, 37, 33, 25, 29, 25, 27, 28, 27]
+    assert len(smaller) == 28
+
+
+def test_optimise_makes_a_saved_wheel_smaller_without_rebuilding(tmp_path, capsys):
+    results = str(tmp_path)
+    assert cli.main(["10", "6", "4", "4", "--results", results, "--no-report"]) == 0
+    path = tmp_path / "Wheel 10 6 4 4.txt"
+    before = path.read_text()
+    assert cli.main(["10", "6", "4", "4", "--results", results]) == 1          # still refused
+    assert "--optimise" in capsys.readouterr().out
+    assert cli.main(["10", "6", "4", "4", "--results", results, "--optimise", "--optimise-seconds", "2"]) == 0
+    assert "Starting from the 23 lines" in capsys.readouterr().out
+    _, tickets = report_module.read_result(path.read_text())
+    assert len(tickets) < 23 and count_uncovered(10, 6, 4, 4, tickets) == 0
+    assert before != path.read_text()
+    assert not (tmp_path / "Wheel 10 6 4 4.partial.txt").exists()
+
+
+def test_durations_can_be_read_back():
+    for seconds in (0.25, 59.0, 181.0, 7209.0, 6915.0):
+        assert cli.parse_duration(cli.format_duration(seconds)) == seconds
+    assert cli.parse_duration("nonsense") == 0.0
+
+
 def test_annealing_gives_up_when_time_runs_out():
     assert anneal((10, 6, 4, 4), [(0, 1, 2, 3, 4, 5)], 0.2, np.random.default_rng(0)) is None
 
