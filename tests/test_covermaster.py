@@ -7,6 +7,8 @@ from math import comb
 import numpy as np
 import pytest
 
+import covermaster.engine as engine_module
+
 from covermaster.cover import Cover, CoverError, parse_cover_text
 from covermaster.engine import (
     CoverageEngine,
@@ -135,17 +137,43 @@ def test_tracked_search_matches_streaming_search_every_round(v, k, t, m):
     assert tracked.uncovered == plain.uncovered
 
 
+@pytest.mark.parametrize("threads", [1, 3])
+@pytest.mark.parametrize("v,k,t,m", [(9, 4, 2, 3), (10, 5, 3, 4), (10, 4, 3, 3), (11, 6, 5, 6), (12, 6, 3, 6)])
+def test_search_from_upper_limits_matches_streaming_search(v, k, t, m, threads, monkeypatch):
+    # Never adjust scores incrementally, and score in tiny chunks, so every
+    # round goes through the probe and several waves of re-scoring.
+    monkeypatch.setattr(engine_module, "SCORE_ROWS", 5)
+    monkeypatch.setattr(engine_module, "SCORE_THREADS", threads)
+    lazy = CoverageEngine(v, k, t, m)
+    monkeypatch.setattr(lazy, "_score_cost", 0)
+    plain = CoverageEngine(v, k, t, m)
+    removed = False
+    for round_number in range(40):
+        expected = plain._best_ticket_streaming(lambda: False, None)
+        assert lazy.best_ticket() == expected
+        if expected[0] is None:
+            break
+        lazy.add_ticket(expected[0])
+        plain.add_ticket(expected[0])
+        if round_number == 3 and not removed:
+            # A removal makes the remembered limits worthless.
+            removed = True
+            lazy.remove_ticket(expected[0])
+            plain.remove_ticket(expected[0])
+    assert lazy.uncovered == plain.uncovered
+
+
 @pytest.mark.parametrize("v,k,t,m", PARAMETER_SETS)
 def test_remembered_scores_stay_exact_through_adds_and_removes(v, k, t, m, monkeypatch):
     engine = CoverageEngine(v, k, t, m)
-    monkeypatch.setattr(engine, "_rescore_cost", float("inf"))
+    monkeypatch.setattr(engine, "_score_cost", float("inf"))
     engine.best_ticket()
     tickets = random_tickets(v, k, 6, seed=21)
     for ticket in tickets:
         engine.add_ticket(ticket)
     engine.remove_ticket(tickets[1])
     engine.remove_ticket(tickets[4])
-    assert engine._scores_exact
+    assert engine._verified.all()
     assert engine._scores.tolist() == engine.gains(engine._candidates).tolist()
 
 

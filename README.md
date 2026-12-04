@@ -58,9 +58,11 @@ Find, and the optimizer's advanced ("heating") options.
   same first-best tie-break). The port remembers every candidate ticket's score
   and adjusts only the ones a new ticket affects, which makes high-Match problems
   fast (20/10/9/10: 4,416 tickets in about 5 seconds). When Match is low relative
-  to Pick and the pool is large, a new ticket affects nearly every candidate, so
-  each round is a full rescore in numpy: 30/6/3/6 takes about 15 seconds, and
-  49/6/3/6 several seconds per ticket.
+  to Pick and the pool is large, a new ticket affects nearly every candidate.
+  The old scores are then kept as upper limits (adding tickets never raises a
+  score), and only candidates whose limit reaches the best score found so far are
+  scored again, on several processor cores. 30/6/3/6 takes a few seconds, and a
+  full 49/6/3/6 cover (322 tickets) about two minutes.
 - The engine keeps one entry per hit combination, so generation is refused when
   that would need more than about 1.5 GB (for example Pool 99 with Hits 6). Test
   still works there, by streaming through the combinations.

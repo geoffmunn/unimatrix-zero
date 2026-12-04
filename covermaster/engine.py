@@ -19,7 +19,9 @@ Numbers are zero-based inside the engine (0..v-1), as in the original.
 from __future__ import annotations
 
 import itertools
+import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from math import comb
 from typing import Callable, Iterator, Optional, Sequence
@@ -37,17 +39,27 @@ MAX_SUBSET = max(MAX_PICK, MAX_HITS)
 
 # Rows evaluated per numpy batch when scanning candidate tickets.
 BATCH_ROWS = 200_000
+# Rows per scoring task in the fast full search (small enough to stay in the
+# processor cache) and the number of threads those tasks are spread over.
+SCORE_ROWS = 65_536
+SCORE_THREADS = max(1, min(8, os.cpu_count() or 1))
+# Fewest candidates the fast full search scores first to set its bar.
+PROBE_ROWS = 4_096
 # Upper limit for the engine's tables; beyond this generation is refused,
 # mirroring the original's "cannot allocate the required memory" failure.
 MEMORY_LIMIT_BYTES = 1_500_000_000
 
-# The fast full search keeps every candidate ticket and its current score
-# in memory; above this size the search streams through them instead.
+# The fast full search keeps every candidate ticket, its score and a
+# "score is exact" flag in memory; above this size the search streams
+# through the candidates instead.
 CANDIDATE_LIMIT_BYTES = 600_000_000
 
 # An incremental score update costs about this many times more per array
-# element than scoring from scratch (it has to sort and rank each ticket).
-UPDATE_COST_FACTOR = 8
+# element than scoring from scratch (it has to sort and rank each ticket,
+# and scoring runs on several threads).
+UPDATE_COST_FACTOR = 12 * min(SCORE_THREADS, 4)
+# Whole-array passes a search makes over the scores besides any scoring.
+SEARCH_PASSES = 8
 
 ALLOCATION_ERROR = (
     "CoverMaster cannot allocate the required memory for these parameters."
@@ -62,6 +74,12 @@ class EngineError(Exception):
 
 def _never_cancel() -> bool:
     return False
+
+
+@lru_cache(maxsize=None)
+def _score_pool() -> ThreadPoolExecutor:
+    """Threads shared by every engine for scoring candidates in parallel."""
+    return ThreadPoolExecutor(max_workers=SCORE_THREADS, thread_name_prefix="score")
 
 
 @lru_cache(maxsize=None)
@@ -191,17 +209,21 @@ class CoverageEngine:
         # Most m-subsets any single ticket can cover.
         self.max_gain = sum(comb(k, j) * comb(v - k, m - j) for j in self.sizes)
         # State of the fast full search, built on first use (see best_ticket):
-        # every candidate ticket in numerical order and, while _scores_exact
-        # is set, the gain of each.
+        # every candidate ticket in numerical order, a score for each, and
+        # whether that score is its exact gain.  A score that is not exact
+        # is still an upper limit on the gain.
         self._candidates: Optional[np.ndarray] = None
         self._scores: Optional[np.ndarray] = None
-        self._scores_exact = False
+        self._verified: Optional[np.ndarray] = None
         # Tickets that share at least t numbers with one given m-subset.
         self._tickets_per_subset = sum(
             comb(m, j) * comb(v - m, k - j) for j in self.sizes
         )
-        # Rough work, in array elements, of scoring every candidate from scratch.
-        self._rescore_cost = comb(v, k) * sum(comb(k, s) * s for s in self.sizes)
+        # Rough work, in array elements, of scoring one candidate from scratch,
+        # and how many candidates the last search with inexact scores had to
+        # score (every one, until a search has shown otherwise).
+        self._score_cost = sum(comb(k, s) * s for s in self.sizes)
+        self._rescored = comb(v, k)
 
     # ------------------------------------------------------------------ state
 
@@ -235,13 +257,59 @@ class CoverageEngine:
             return np.zeros((0, self.m), dtype=np.int64)
         return np.concatenate(parts)
 
+    def _position_terms(self, rows: np.ndarray, top: int) -> list[list[np.ndarray]]:
+        """terms[j][p] = C(rows[:, j], p + 1): what column j adds to a colex
+        rank when it is the p-th smallest of the columns chosen (p < top)."""
+        return [
+            [self._binom[rows[:, j], p + 1] for p in range(min(j, top - 1) + 1)]
+            for j in range(rows.shape[1])
+        ]
+
+    def _walk_patterns(
+        self,
+        terms: list[list[np.ndarray]],
+        lowest: int,
+        top: int,
+        visit: Callable[[int, np.ndarray], None],
+        scratch: Optional[list[np.ndarray]] = None,
+    ) -> None:
+        """Call visit(size, ranks) for every choice of lowest..top columns.
+
+        ranks holds, per row, the colex rank of the chosen columns.  A
+        pattern's rank is its prefix's rank plus one term, so the patterns
+        are walked as a tree.  With scratch (one array per size) the ranks
+        are written there and are only valid during the visit.
+        """
+        columns = len(terms)
+
+        def extend(prefix: Optional[np.ndarray], size: int, start: int) -> None:
+            # Columns too late to still reach lowest are skipped.
+            for column in range(start, columns - max(0, lowest - size)):
+                term = terms[column][size - 1]
+                if prefix is None:
+                    ranks = term
+                else:
+                    ranks = np.add(prefix, term, out=scratch[size - 1] if scratch else None)
+                if size >= lowest:
+                    visit(size, ranks)
+                if size < top:
+                    extend(ranks, size + 1, column + 1)
+
+        extend(None, 1, 0)
+
     def _adjust_tables(self, rows: np.ndarray, delta: int) -> None:
         """Add delta to every table entry whose subset lies inside one of rows."""
-        if not rows.shape[0]:
+        if not rows.shape[0] or not self._tables:
             return
+        ranks_by_size: dict[int, list[np.ndarray]] = {s: [] for s in self._tables}
+        self._walk_patterns(
+            self._position_terms(rows, self.m - 1),
+            self.t,
+            self.m - 1,
+            lambda size, ranks: ranks_by_size[size].append(ranks),
+        )
         for s, table in self._tables.items():
-            patterns = list(itertools.combinations(range(self.m), s))
-            ranks = np.concatenate([rank_rows(rows[:, pattern]) for pattern in patterns])
+            ranks = np.concatenate(ranks_by_size[s])
             if ranks.size * 4 >= table.size:
                 table += (delta * np.bincount(ranks, minlength=table.size)).astype(np.int32)
             else:
@@ -276,13 +344,20 @@ class CoverageEngine:
 
         Each m-subset that became covered (delta -1) or uncovered (+1) changes
         the gain of exactly the tickets that hit it.  When that is more work
-        than scoring everything again, the scores are just marked stale.
+        than the next search is expected to need without it, the scores are
+        left inexact: after a ticket was added they can only be too high, so
+        they stay as upper limits; after a removal they are worthless and
+        are dropped.
         """
-        if self._scores is None or not self._scores_exact or not rows.shape[0]:
+        if self._scores is None or not rows.shape[0]:
             return
         update_cost = rows.shape[0] * self._tickets_per_subset * self.k * UPDATE_COST_FACTOR
-        if update_cost > self._rescore_cost:
-            self._scores_exact = False
+        search_cost = self._rescored * self._score_cost + self._scores.size * SEARCH_PASSES
+        if update_cost > search_cost:
+            if delta < 0:
+                self._verified[:] = False
+            else:
+                self._scores = self._verified = None
             return
         step = max(1, BATCH_ROWS // self._tickets_per_subset)
         for start in range(0, rows.shape[0], step):
@@ -332,23 +407,19 @@ class CoverageEngine:
             raise EngineError("This engine was created without scoring tables.")
         candidates = np.asarray(candidates)
         rows, k = candidates.shape
-        top = max(self.sizes)
-        # position_terms[j][p] = C(candidate[j], p + 1): column j at sorted position p.
-        position_terms = [
-            [self._binom[candidates[:, j], p + 1] for p in range(min(j, top - 1) + 1)]
-            for j in range(k)
-        ]
+        lowest, top = min(self.sizes), max(self.sizes)
+        tables = {s: self._tables[s] if s < self.m else self._uncovered_flag for s in self.sizes}
+        partial = {s: np.zeros(rows, dtype=np.int64) for s in self.sizes}
+
+        def visit(size: int, ranks: np.ndarray) -> None:
+            partial[size] += tables[size][ranks]
+
+        scratch = [np.empty(rows, dtype=np.int32) for _ in range(top)]
+        self._walk_patterns(self._position_terms(candidates, top), lowest, top, visit, scratch)
         total = np.zeros(rows, dtype=np.int64)
         for s in self.sizes:
-            table = self._tables[s] if s < self.m else self._uncovered_flag
-            partial = np.zeros(rows, dtype=np.int64)
-            for pattern in itertools.combinations(range(k), s):
-                ranks = position_terms[pattern[0]][0]
-                for position in range(1, s):
-                    ranks = ranks + position_terms[pattern[position]][position]
-                partial += table[ranks]
             coefficient = comb(s - 1, self.t - 1) * (1 if (s - self.t) % 2 == 0 else -1)
-            total += coefficient * partial
+            total += coefficient * partial[s]
         return total
 
     def gain(self, ticket: Sequence[int]) -> int:
@@ -392,14 +463,42 @@ class CoverageEngine:
                 progress(done / candidates_total)
         return best, best_gain
 
+    def _verify(
+        self, positions: np.ndarray, best: int, first: int
+    ) -> tuple[int, int]:
+        """Replace the scores at positions (ascending) with exact gains.
+
+        Returns the largest exact gain known so far and the position of the
+        first candidate that has it, given the previous (best, first).
+        """
+        candidates, scores = self._candidates, self._scores
+        chunks = [
+            positions[start:start + SCORE_ROWS]
+            for start in range(0, positions.size, SCORE_ROWS)
+        ]
+        if len(chunks) > 1 and SCORE_THREADS > 1:
+            results = _score_pool().map(lambda chunk: self.gains(candidates[chunk]), chunks)
+        else:
+            results = (self.gains(candidates[chunk]) for chunk in chunks)
+        for chunk, exact in zip(chunks, results):
+            scores[chunk] = exact
+            self._verified[chunk] = True
+            top = int(exact.argmax())
+            if exact[top] > best or (exact[top] == best and chunk[top] < first):
+                best, first = int(exact[top]), int(chunk[top])
+        return best, first
+
     def _best_ticket_tracked(
         self, cancel: CancelCheck, progress: Optional[Callable[[float], None]]
     ) -> tuple[Optional[tuple[int, ...]], int]:
         """Same answer as the streaming search, from remembered scores.
 
         The gain of every candidate is kept between rounds and adjusted as
-        tickets are added (see _shift_scores), so a round is usually just a
-        search for the first maximum.  Stale scores are recomputed first.
+        tickets are added (see _shift_scores).  Where that is not possible
+        the old score remains an upper limit, because adding tickets never
+        raises a gain.  So only candidates whose limit reaches the best
+        exact gain found so far have to be scored again; the most promising
+        are scored first to make that bar high from the start.
         """
         if self._candidates is None:
             self._candidates = np.empty((comb(self.v, self.k), self.k), dtype=np.uint8)
@@ -409,27 +508,63 @@ class CoverageEngine:
                 filled += batch.shape[0]
         candidates = self._candidates
         if self._scores is None:
+            # No ticket can gain more than max_gain, and on an empty cover
+            # every ticket really does.
             self._scores = np.full(candidates.shape[0], self.max_gain, dtype=np.int32)
-            # On an empty cover every ticket really does gain max_gain.
-            self._scores_exact = self.uncovered == self.total
-        scores = self._scores
-        if not self._scores_exact:
-            for start in range(0, candidates.shape[0], BATCH_ROWS):
-                if cancel():
-                    return None, 0
-                batch_scores = self.gains(candidates[start:start + BATCH_ROWS])
-                scores[start:start + BATCH_ROWS] = batch_scores
-                top = int(batch_scores.argmax())
-                if batch_scores[top] == self.max_gain:
-                    # Nothing later can beat it; the rest stays stale.
-                    return tuple(int(x) for x in candidates[start + top]), self.max_gain
-                if progress:
-                    progress(min(1.0, (start + BATCH_ROWS) / candidates.shape[0]))
-            self._scores_exact = True
-        best_index = int(scores.argmax())
-        if scores[best_index] == 0:
+            self._verified = np.full(candidates.shape[0], self.uncovered == self.total)
+        scores, verified = self._scores, self._verified
+
+        if verified.all():
+            first = int(scores.argmax())
+            best = int(scores[first])
+            return (tuple(int(x) for x in candidates[first]), best) if best else (None, 0)
+
+        # best: largest exact gain known; first: the first candidate with it.
+        best, first = 0, -1
+        if verified.any():
+            known = np.where(verified, scores, 0)
+            first = int(known.argmax())
+            best = int(known[first])
+            if best == 0:
+                first = -1
+
+        def still_needed(positions: np.ndarray) -> np.ndarray:
+            """Those positions that could beat best, or tie it earlier."""
+            limits = scores[positions]
+            return positions[(limits > best) | ((limits == best) & (positions < first))]
+
+        wave = SCORE_ROWS * SCORE_THREADS
+        unverified = ~verified
+        scored = 0
+        # Probe: score a small share of the candidates, those with the highest
+        # limits, first.  The bar is estimated from a sample of the limits.
+        probe_rows = min(wave, max(PROBE_ROWS, scores.size // 64))
+        stride = max(1, scores.size // 65_536)
+        sample = scores[::stride][unverified[::stride]]
+        if sample.size:
+            keep = min(sample.size, max(1, sample.size * probe_rows // scores.size))
+            bar = max(int(np.partition(sample, -keep)[-keep]), best, 1)
+            probe = np.flatnonzero((scores >= bar) & unverified)[:probe_rows]
+            best, first = self._verify(probe, best, first)
+            unverified[probe] = False
+            scored = probe.size
+        pending = still_needed(np.flatnonzero((scores >= max(best, 1)) & unverified))
+        to_score = pending.size
+        while pending.size:
+            if cancel():
+                return None, 0
+            previous = best, first
+            best, first = self._verify(pending[:wave], best, first)
+            scored += min(wave, pending.size)
+            pending = pending[wave:]
+            if (best, first) != previous:
+                pending = still_needed(pending)
+            if progress:
+                progress(1.0 - pending.size / to_score)
+        self._rescored = scored
+        if best == 0:
             return None, 0
-        return tuple(int(x) for x in candidates[best_index]), int(scores[best_index])
+        return tuple(int(x) for x in candidates[first]), best
 
     def random_tickets(self, rng: np.random.Generator, rows: int) -> np.ndarray:
         """rows random tickets, each k distinct sorted numbers from the pool."""
