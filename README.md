@@ -1,29 +1,70 @@
-# Unimatrix Zero
+# CoverMaster (Python port)
 
-This is a simple script to generate lottery wheels, both full and abbreviated.
+A Python/Tk port of `CoverMaster.exe` 0.55.2.0, a tool for building and testing
+lottery wheels (covering designs). It was written from the decompiled source in
+`decompiled.c`, with call arguments and form layouts recovered from the executable.
 
-It supports all type of wheels, with a maximum variety of combinations.
+## Running
 
-## Examples
+    pip install -r requirements.txt     # numpy; Tk ships with Python
+    python -m covermaster
 
-*Standard wheels*
-* 10 6 6 5 - range of 10 numbers, line length of 6, 6 picked numbers, 5 numbers guaranteed
-* 10 6 6 4 - range of 20 numbers, line length of 6, 6 picked numbers, 4 numbers guaranteed
+Tests: `python -m pytest tests`
 
-*Slightly more complicated wheels*
-* 10 7 6 5 - range of 10 numbers, line length of 7, 6 picked numbers, 5 numbers guaranteed
-* 10 5 6 5 - range of 10 numbers, line length of 5, 6 picked numbers, 5 numbers guaranteed
+## The model
 
-*Exotic wheels*
-* 10 6 4 4 - range of 10 numbers, line length of 6, 4 picked numbers, 4 numbers guaranteed
-* 10 6 8 6 - range of 10 numbers, line length of 6, 8 picked numbers, 6 numbers guaranteed
+| Parameter | Range | Meaning |
+|-----------|-------|---------|
+| Pool  | pick+1 .. 99 | numbers the tickets are drawn from |
+| Pick  | 3 .. 15 | numbers on each ticket |
+| Match | 2 .. 14 | numbers a ticket must share with the draw to win |
+| Hits  | 2 .. 15 | how many drawn numbers are assumed to fall in the pool |
 
-It also supports extremely large ranges - picked numbers can be as big as you need, but anything over 40 numbers will likely take a long time and will slow your computer down.
+The original stopped at Pick 7, Match 6 and Hits 7; the wider ranges are an
+extension of this port.
 
-## Usage
+A hit combination (a Hits-sized subset of the pool) is *covered* when some ticket
+shares at least Match numbers with it. **Test** counts covered and uncovered
+combinations out of C(Pool, Hits).
 
-python generator.py [range] [line length] [picked] [guarantee]
-Example: python generator.py 10 6 6 5
+## What is ported
 
-## Requirements
-Python3 (version 3.9.1 known to work)
+- Main window: cover parameters and their validation rules, ticket grid, Test,
+  Test Selected, Generate, Copy All to Clipboard, Randomize.
+- Generate Cover dialog:
+  - *CoverMaster QScan* / *Best Play - Full Search* (the first method is titled
+    QScan when Hits <= Pick and Hits != Match, as in the original): each round adds
+    the first ticket, in numerical order, that covers the most uncovered combinations.
+  - *Timed Random Search*: adds the best of the random tickets scored in the given
+    number of seconds.
+  - Stop modes *Up to req %*, *Up to max tickets*, *Either*; Auto Optimize;
+    Start/STOP, Reset, Finished (keep) and Cancel (restore).
+- Wheel Optimizer (Tools menu): cycles through unlocked tickets, trying every
+  single-number change, until a full cycle brings no improvement.
+- File menu (New, Open, Merge, Save, Save As) using the original text format: one
+  ticket per line, `;` comments, ` <<` marks a locked ticket.
+- Edit menu (cut, copy, paste as new / into existing, delete, select all, invert,
+  lock) and Tools > Sort (numerical, on last number).
+
+## Not ported
+
+Printing, grid/file configuration, own numbers, memory monitor, dependency sort,
+Best Play search window, quick/detailed/reduced-pool reports, charts, Transpose,
+Find, and the optimizer's advanced ("heating") options.
+
+## Differences worth knowing
+
+- Full search gives the same tickets as the original's algorithm (same scoring,
+  same first-best tie-break). The port remembers every candidate ticket's score
+  and adjusts only the ones a new ticket affects, which makes high-Match problems
+  fast (20/10/9/10: 4,416 tickets in about 5 seconds). When Match is low relative
+  to Pick and the pool is large, a new ticket affects nearly every candidate, so
+  each round is a full rescore in numpy: 30/6/3/6 takes about 15 seconds, and
+  49/6/3/6 several seconds per ticket.
+- The engine keeps one entry per hit combination, so generation is refused when
+  that would need more than about 1.5 GB (for example Pool 99 with Hits 6). Test
+  still works there, by streaming through the combinations.
+- Random search and the optimizer use numpy's random generator, so their results
+  differ run to run, as they do in the original.
+- Tickets are edited through a dialog (double-click, Enter or Insert) rather than
+  by typing in the grid; the Passes field is shown but disabled, as in the original.
