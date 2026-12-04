@@ -13,6 +13,7 @@ import covermaster
 import covermaster.engine as engine_module
 import covermaster.report as report_module
 from covermaster import cli
+from covermaster.anneal import anneal, drop_unneeded_lines, shrink
 from covermaster.cover import Cover, CoverError, parse_cover_text
 from covermaster.engine import (
     CoverageEngine,
@@ -27,7 +28,6 @@ from covermaster.generator import (
     STOP_AT_MAX_TICKETS,
     GenerateOptions,
     build_engine,
-    drop_unneeded_lines,
     generate,
     measure_cover,
     optimize,
@@ -439,7 +439,7 @@ def test_command_line_writes_a_complete_wheel(tmp_path, capsys):
 
     assert cli.main(arguments) == 1                      # will not replace a wheel unasked
     assert path.read_text() == plain
-    assert cli.main(arguments + ["--optimise", "--overwrite"]) == 0
+    assert cli.main(arguments + ["--optimise", "--optimise-seconds", "0.5", "--overwrite"]) == 0
     # The optimizer is random, so only the outcome is checked: a complete wheel.
     optimised = [row for row in path.read_text().splitlines() if re.match(r"\d+ \(", row)]
     assert optimised[-1].startswith(f"{len(optimised)} (100.0%)")
@@ -550,3 +550,44 @@ def test_unusable_saved_lines_are_not_continued(tmp_path, capsys):
     assert "--restart" in capsys.readouterr().out
     assert cli.main(arguments + ["--restart"]) == 0
     assert not partial.exists()
+
+
+def test_minimum_lines_on_known_wheels():
+    minimum_lines = engine_module.minimum_lines
+    assert minimum_lines(7, 3, 2, 2) == 7            # the Fano plane meets it
+    assert minimum_lines(10, 6, 4, 4) == 19          # Schoenheim; the true minimum is 20
+    assert minimum_lines(10, 7, 5, 6) == 3           # counting only: guarantee below picked
+    assert minimum_lines(40, 10, 5, 6) == 494
+
+
+def test_annealing_repairs_a_wheel_with_a_line_removed():
+    parameters = (10, 6, 6, 8)                       # range 10, lines of 6, 6 right if 8 picked
+    tickets: list = []
+    generate(parameters, tickets, [], GenerateOptions(), collect([]), lambda: False)
+    assert len(tickets) == 10                        # full search; 9 is possible
+    repaired = anneal(parameters, tickets[1:], 20.0, np.random.default_rng(3))
+    assert repaired is not None and len(repaired) == 9
+    assert count_uncovered(*parameters, repaired) == 0
+
+
+def test_annealing_gives_up_when_time_runs_out():
+    assert anneal((10, 6, 4, 4), [(0, 1, 2, 3, 4, 5)], 0.2, np.random.default_rng(0)) is None
+
+
+def test_shrink_never_returns_an_incomplete_or_larger_wheel():
+    parameters = (10, 6, 4, 4)
+    tickets: list = []
+    generate(parameters, tickets, [], GenerateOptions(), collect([]), lambda: False)
+    seen = []
+    smaller = shrink(parameters, tickets, 1.0, np.random.default_rng(5), reduced=lambda wheel: seen.append(len(wheel)))
+    assert count_uncovered(*parameters, smaller) == 0
+    assert engine_module.minimum_lines(*parameters) <= len(smaller) < len(tickets)
+    assert seen == sorted(seen, reverse=True) and seen[-1] == len(smaller)
+
+
+def test_report_states_the_fewest_possible_lines():
+    fano = [(0, 1, 2), (0, 3, 4), (0, 5, 6), (1, 3, 5), (1, 4, 6), (2, 3, 6), (2, 4, 5)]
+    text = report_module.format_report(report_module.build_report(7, 3, 2, 2, fano))
+    assert "fewer than 7 lines: this one is as small as possible" in text
+    text = report_module.format_report(report_module.build_report(7, 3, 2, 2, fano + [(0, 1, 3)]))
+    assert "fewer than 7 lines (a floor" in text

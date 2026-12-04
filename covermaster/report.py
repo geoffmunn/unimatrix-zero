@@ -20,7 +20,7 @@ import numpy as np
 
 from . import __version__
 from .cover import Ticket
-from .engine import SCORE_THREADS, _score_pool, lex_batches
+from .engine import SCORE_THREADS, _score_pool, lex_batches, minimum_lines
 
 REPORT_MARKER = "*****\nCoverage report"
 # Line-by-combination cells compared at a time (one byte each, per thread).
@@ -63,6 +63,8 @@ class CoverageReport:
     # number_use[n] = lines that number n + 1 is on.
     number_use: list[int] = field(default_factory=list)
     duplicate_lines: int = 0
+    # No wheel with these numbers can have fewer lines than this.
+    fewest_possible: int = 0
 
     @property
     def guarantee_row(self) -> HitRow:
@@ -81,6 +83,7 @@ def build_report(
 ) -> CoverageReport:
     """Check the wheel (zero-based tickets) against every combination."""
     report = CoverageReport(number_range, line_length, picked, guarantee, len(tickets))
+    report.fewest_possible = minimum_lines(number_range, line_length, guarantee, picked)
     report.duplicate_lines = len(tickets) - len(set(tickets))
     # on_line[number, line] = 1 when the number is on the line.
     on_line = np.zeros((number_range, max(1, len(tickets))), dtype=np.uint8)
@@ -160,6 +163,15 @@ def format_report(report: CoverageReport) -> str:
         for right, count in enumerate(report.best_match)
         if count
     ]
+    if not report.guarantee_met:
+        size = f"A wheel for these numbers needs at least {report.fewest_possible} lines."
+    elif report.line_count == report.fewest_possible:
+        size = f"No wheel for these numbers can have fewer than {report.fewest_possible} lines: this one is as small as possible."
+    else:
+        size = (
+            f"No wheel for these numbers can have fewer than {report.fewest_possible} lines "
+            f"(a floor from counting, not necessarily reachable)."
+        )
     use = report.number_use
     numbers = [
         f"  {' '.join(f'{number}:{count}' for number, count in group)}"
@@ -182,6 +194,7 @@ def format_report(report: CoverageReport) -> str:
         *best,
         "",
         f"Lines: {report.line_count} ({report.duplicate_lines} repeated)",
+        size,
         f"Lines each number is on (fewest {min(use)}, most {max(use)}):",
         *numbers,
     ]

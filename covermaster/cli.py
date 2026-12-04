@@ -24,7 +24,8 @@ from typing import Optional, Sequence
 from . import __version__
 from .cover import CoverError, Ticket, parse_cover_text
 from .engine import CoverageEngine, EngineError, validate_parameters
-from .generator import GenerateOptions, drop_unneeded_lines, generate
+from .anneal import shrink
+from .generator import GenerateOptions, generate
 from .report import attach_report, build_report, format_report, read_result
 
 RESULTS_DIRECTORY = "results"
@@ -32,6 +33,8 @@ RESULTS_DIRECTORY = "results"
 # between saves of the lines found so far.
 REPORT_INTERVAL = 5.0
 CHECKPOINT_INTERVAL = 60.0
+# Default time --optimise spends trying to do without one more line.
+OPTIMISE_SECONDS = 30.0
 
 
 def result_file_name(number_range: int, line_length: int, picked: int, guarantee: int) -> str:
@@ -164,8 +167,14 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--optimise", "--optimize", action="store_true", dest="optimise",
-        help="optimise the wheel while it is built and drop lines it turns out not to need "
-        "(slower, usually fewer lines)",
+        help="after building the wheel, try to make it smaller: take a line out, rearrange "
+        "the rest until everything is covered again, and repeat (slower, usually fewer lines)",
+    )
+    parser.add_argument(
+        "--optimise-seconds", "--optimize-seconds", type=float, default=OPTIMISE_SECONDS,
+        dest="optimise_seconds", metavar="SECONDS",
+        help="with --optimise: how long to try to do without each further line before "
+        "giving up (default: %(default)g)",
     )
     parser.add_argument(
         "--overwrite", action="store_true", help="replace the results file if it already exists"
@@ -241,11 +250,19 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     progress = _Progress(tickets, partial, seconds_before)
     try:
         generate(
-            parameters, tickets, [False] * len(tickets),
-            GenerateOptions(auto_optimize=options.optimise), progress.emit, lambda: False,
+            parameters, tickets, [False] * len(tickets), GenerateOptions(),
+            progress.emit, lambda: False,
         )
         if options.optimise:
-            tickets = drop_unneeded_lines(parameters, tickets)
+            print(f"Complete with {len(tickets)} lines; looking for a smaller wheel", flush=True)
+
+            def reduced(wheel: list[Ticket]) -> None:
+                # Kept in the same list, so a stopped run continues from here.
+                tickets[:] = wheel
+                progress.save()
+                print(f"Reduced to {len(wheel)} lines", flush=True)
+
+            tickets[:] = shrink(parameters, tickets, options.optimise_seconds, reduced=reduced)
     except EngineError as error:
         print(f"Cannot build this wheel: {error}")
         return 1

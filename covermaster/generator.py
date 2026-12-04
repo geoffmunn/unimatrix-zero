@@ -156,25 +156,6 @@ def optimize(
     return True
 
 
-def drop_unneeded_lines(
-    parameters: tuple[int, int, int, int], tickets: Sequence[Ticket]
-) -> list[Ticket]:
-    """The tickets without those the cover is just as complete without.
-
-    A ticket chosen early can end up covering nothing that later tickets do
-    not also cover.  Tickets are tried in order, so earlier ones go first.
-    """
-    engine = CoverageEngine(*parameters, track_tables=False)
-    for ticket in tickets:
-        engine.add_ticket(ticket)
-    kept = []
-    for ticket in tickets:
-        if engine.remove_ticket(ticket):
-            engine.add_ticket(ticket)
-            kept.append(ticket)
-    return kept
-
-
 def _stop_reached(options: GenerateOptions, engine: CoverageEngine, ticket_count: int) -> bool:
     if options.stop_mode in (STOP_AT_REQUIRED_COVER, STOP_AT_EITHER):
         if options.required_cover <= engine.covered_percent:

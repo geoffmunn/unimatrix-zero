@@ -208,6 +208,23 @@ def lex_batches(v: int, k: int, max_rows: int = BATCH_ROWS) -> Iterator[np.ndarr
         yield pending[0] if len(pending) == 1 else np.concatenate(pending)
 
 
+def minimum_lines(v: int, k: int, t: int, m: int) -> int:
+    """A number of tickets no cover with these parameters can go below.
+
+    One ticket covers at most a fixed share of the m-subsets, which gives a
+    counting bound.  When t == m the cover is a covering design, and the
+    Schoenheim bound applies as well; it is usually the stronger one.
+    """
+    one_ticket = sum(comb(k, j) * comb(v - k, m - j) for j in range(t, min(k, m) + 1))
+    bound = -(-comb(v, m) // one_ticket)
+    if t == m:
+        schoenheim = 1
+        for i in range(t - 1, -1, -1):
+            schoenheim = -(-(v - i) * schoenheim // (k - i))
+        bound = max(bound, schoenheim)
+    return bound
+
+
 def validate_parameters(v: int, k: int, t: int, m: int) -> None:
     """Raise EngineError unless (v, k, t, m) is a combination the program allows.
 
@@ -442,6 +459,40 @@ class CoverageEngine:
         lost = int(freed.sum())
         self.uncovered += lost
         return lost
+
+    # -------------------------------------------------------------- exchanges
+    # Used by the annealing optimizer, which swaps tickets far too often to
+    # work the hit rows out every time: it keeps the ranks and passes them in.
+
+    def hit_ranks(self, ticket: Sequence[int]) -> np.ndarray:
+        """Ranks of every m-subset sharing at least t numbers with ticket."""
+        return rank_rows(self._hit_rows(ticket))
+
+    def exchange_change(self, old_ranks: np.ndarray, new_ranks: np.ndarray) -> int:
+        """How the uncovered count would change if the ticket with old_ranks
+        were replaced by one with new_ranks.  Nothing is changed."""
+        count = self._count
+        count[old_ranks] -= 1
+        lost = np.count_nonzero(count[old_ranks] == 0)
+        gained = np.count_nonzero(count[new_ranks] == 0)
+        count[old_ranks] += 1
+        return int(lost) - int(gained)
+
+    def exchange(self, old_ranks: np.ndarray, new_ranks: np.ndarray) -> None:
+        """Replace the ticket with old_ranks by one with new_ranks.
+
+        Only for engines without scoring tables, which this does not update.
+        """
+        if self.track_tables:
+            raise EngineError("Exchanges need an engine created without scoring tables.")
+        count = self._count
+        count[old_ranks] -= 1
+        freed = old_ranks[count[old_ranks] == 0]
+        self._uncovered_flag[freed] = 1
+        fresh = new_ranks[count[new_ranks] == 0]
+        count[new_ranks] += 1
+        self._uncovered_flag[fresh] = 0
+        self.uncovered += freed.size - fresh.size
 
     # ---------------------------------------------------------------- scoring
 

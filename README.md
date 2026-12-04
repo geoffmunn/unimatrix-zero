@@ -25,12 +25,31 @@ and seconds).
 
 | Option | Effect |
 |--------|--------|
-| `--optimise` (or `--optimize`) | Run the wheel optimizer as lines are added, then drop lines the finished wheel does not need. Slower, usually fewer lines; not practical for very large wheels. |
+| `--optimise` (or `--optimize`) | After building the wheel, try to make it smaller (see below). Slower, usually fewer lines. |
+| `--optimise-seconds SECONDS` | How long `--optimise` tries to do without each further line before giving up (default 30). |
 | `--overwrite` | Replace the results file if it already exists (otherwise nothing is built). |
 | `--restart` | Start again from nothing even if an unfinished build of this wheel was saved (see below). |
 | `--report` | Build nothing: add a coverage report to the wheel already saved for these numbers, replacing any report it has. |
 | `--no-report` | Save a new wheel without a coverage report. |
 | `--results DIRECTORY` | Save somewhere other than `results`. |
+
+### Making a wheel smaller
+
+Full search adds the best line it can find each time, which rarely gives the
+smallest wheel. `--optimise` then works on the finished wheel:
+
+1. lines the wheel is just as complete without are dropped;
+2. one more line is taken out, and the numbers on the remaining lines are
+   rearranged by simulated annealing until everything is covered again. Unlike
+   the Wheel Optimizer in the window, annealing sometimes accepts a change for the
+   worse, which lets it get out of dead ends;
+3. step 2 repeats until it fails within `--optimise-seconds`, or the wheel reaches
+   the fewest lines any wheel could have.
+
+For example 10/6/4/4 comes out of full search with 23 lines and is reduced to 20,
+the true minimum. The result is always a complete wheel, but it differs from run
+to run, and more seconds per line can find smaller wheels. The last attempt
+always uses its full time, so allow for that.
 
 ### Long builds
 
@@ -56,7 +75,11 @@ its saved lines, independently of the generator:
   average combination has;
 - how many combinations have their best line at each number right;
 - how many lines there are, how many are repeated, and how many lines each
-  number is on.
+  number is on;
+- the fewest lines any wheel for these numbers could have. This is a floor from
+  counting (one line can only cover so many combinations; for wheels where
+  Guarantee equals Picked the stronger Schoenheim bound is used), so the true
+  minimum is often higher.
 
 ## The model
 
