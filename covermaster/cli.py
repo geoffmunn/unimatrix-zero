@@ -24,9 +24,9 @@ from typing import Optional, Sequence
 from . import __version__
 from .cover import CoverError, Ticket, parse_cover_text
 from .engine import CoverageEngine, EngineError, validate_parameters
-from .anneal import shrink
+from .anneal import FAILURES_ALLOWED, shrink
 from .generator import GenerateOptions, generate
-from .report import attach_report, build_report, format_report, read_result, shown_percent
+from .report import REPORT_MARKER, attach_report, build_report, format_report, read_result, shown_percent
 
 RESULTS_DIRECTORY = "results"
 # Seconds between progress messages while a wheel is being built, and
@@ -35,6 +35,9 @@ REPORT_INTERVAL = 5.0
 CHECKPOINT_INTERVAL = 60.0
 # Default time --optimise spends trying to do without one more line.
 OPTIMISE_SECONDS = 30.0
+# Heading of the record of optimise runs in a results file, and its rows.
+RUNS_HEADING = "Optimisation runs:"
+_RUN_ROW = re.compile(r"^  \d+: (.+)$", re.MULTILINE)
 
 
 def result_file_name(number_range: int, line_length: int, picked: int, guarantee: int) -> str:
@@ -76,8 +79,13 @@ def format_result(
     guarantee: int,
     tickets: Sequence[Ticket],
     seconds: float,
+    runs: Sequence[str] = (),
 ) -> str:
-    """The text of a results file for the given wheel."""
+    """The text of a results file for the given wheel.
+
+    `runs` describes each optimise run the wheel has had (see describe_run);
+    they are listed below the time taken.
+    """
     percentages = cover_after_each_line((number_range, line_length, guarantee, picked), tickets)
     rows = [
         f"{index} ({shown_percent(percent)}%): {' '.join(str(number + 1) for number in ticket)}"
@@ -95,7 +103,23 @@ def format_result(
         "*****",
     ]
     footer = ["*****", f"Total number of lines: {len(tickets)}", f"Time taken: {format_duration(seconds)}"]
+    if runs:
+        footer.append(RUNS_HEADING)
+        footer.extend(f"  {number}: {run}" for number, run in enumerate(runs, start=1))
     return "\n".join(header + rows + footer)
+
+
+def describe_run(
+    lines_before: int, lines_after: int, seconds: float, seconds_per_attempt: float,
+    attempts: int, stopped: bool,
+) -> str:
+    """One optimise run for the record in the results file: what it started
+    from, what it reached, how long it took and the settings it used."""
+    return (
+        f"{lines_before} to {lines_after} lines in {format_duration(seconds)} "
+        f"({seconds_per_attempt:g} seconds per attempt, stop after {attempts} failed "
+        f"attempt{'' if attempts == 1 else 's'}{', stopped early' if stopped else ''})"
+    )
 
 
 def parse_duration(text: str) -> float:
@@ -107,9 +131,12 @@ def parse_duration(text: str) -> float:
     )
 
 
-def load_saved_wheel(path: str, number_range: int, line_length: int) -> tuple[list[Ticket], float]:
-    """The lines of a results file and the time it says they took; raises
-    CoverError if it does not hold a wheel of this shape."""
+def load_saved_wheel(
+    path: str, number_range: int, line_length: int
+) -> tuple[list[Ticket], float, list[str], str]:
+    """From a results file: its lines, the time it says they took, the
+    optimise runs it records, and its coverage report ("" if it has none).
+    Raises CoverError if it does not hold a wheel of this shape."""
     with open(path) as file:
         text = file.read()
     wheel_text, tickets = read_result(text)
@@ -118,7 +145,9 @@ def load_saved_wheel(path: str, number_range: int, line_length: int) -> tuple[li
     ):
         raise CoverError(f"it does not hold a wheel of {line_length}-number lines from 1 to {number_range}")
     taken = re.search(r"^Time taken: (.*)$", wheel_text, re.MULTILINE)
-    return tickets, parse_duration(taken.group(1)) if taken else 0.0
+    runs = _RUN_ROW.findall(wheel_text.partition(RUNS_HEADING)[2])
+    report = text[len(wheel_text):] if REPORT_MARKER in text else ""
+    return tickets, parse_duration(taken.group(1)) if taken else 0.0, runs, report
 
 
 def checkpoint_path(results_path: str) -> str:
@@ -202,6 +231,13 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
         "(default: %(default)g)",
     )
     parser.add_argument(
+        "--optimise-attempts", "--optimize-attempts", type=int, default=FAILURES_ALLOWED,
+        dest="optimise_attempts", metavar="COUNT",
+        help="with --optimise: stop after this many attempts in a row have failed to do "
+        "without one more line (default: %(default)d). More gives smaller wheels and more "
+        "even results from run to run; 1 is quickest",
+    )
+    parser.add_argument(
         "--overwrite", action="store_true",
         help="build the wheel again and replace the results file if it already exists"
     )
@@ -226,6 +262,8 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
         validate_parameters(options.range, options.line_length, options.guarantee, options.picked)
     except EngineError as error:
         parser.error(str(error))
+    if options.optimise_attempts < 1:
+        parser.error("--optimise-attempts must be at least 1.")
     return options
 
 
@@ -268,9 +306,13 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     seconds_before = 0.0
     partial = checkpoint_path(path)
     lines_saved = 0
+    runs: list[str] = []
+    saved_report = ""
     if saved:
         try:
-            tickets, seconds_before = load_saved_wheel(path, options.range, options.line_length)
+            tickets, seconds_before, runs, saved_report = load_saved_wheel(
+                path, options.range, options.line_length
+            )
         except (CoverError, OSError) as error:
             print(f"Cannot make {path} smaller: {error}. Use --overwrite to build it again.")
             return 1
@@ -295,6 +337,7 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
             )
         if options.optimise:
             print(f"Complete with {len(tickets)} lines; looking for a smaller wheel", flush=True)
+            lines_before, started, stopped = len(tickets), progress.seconds, False
 
             def reduced(wheel: list[Ticket]) -> None:
                 # Kept in the same list, so a stopped run continues from here.
@@ -303,10 +346,18 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                 print(f"Reduced to {len(wheel)} lines", flush=True)
 
             try:
-                tickets[:] = shrink(parameters, tickets, options.optimise_seconds, reduced=reduced)
+                tickets[:] = shrink(
+                    parameters, tickets, options.optimise_seconds, reduced=reduced,
+                    failures_allowed=options.optimise_attempts,
+                )
             except KeyboardInterrupt:
                 # `tickets` holds the smallest complete wheel found so far.
+                stopped = True
                 print(f"Stopped; keeping the wheel of {len(tickets)} lines", flush=True)
+            runs.append(describe_run(
+                lines_before, len(tickets), progress.seconds - started,
+                options.optimise_seconds, options.optimise_attempts, stopped,
+            ))
     except EngineError as error:
         print(f"Cannot build this wheel: {error}")
         return 1
@@ -317,12 +368,16 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         return 130
     seconds = progress.seconds
     if saved and len(tickets) >= lines_saved:
+        # The saved wheel stays, with this run added to its record.
+        tickets = load_saved_wheel(path, options.range, options.line_length)[0]
+        with open(path, "w") as file:
+            file.write(format_result(*wheel, tickets, seconds, runs) + saved_report)
         if os.path.isfile(partial):
             os.remove(partial)
-        print(f"No smaller wheel found; {path} is unchanged.")
+        print(f"No smaller wheel found; the run is noted in {path}.")
         return 0
 
-    text = format_result(*wheel, tickets, seconds)
+    text = format_result(*wheel, tickets, seconds, runs)
     if not options.no_report:
         report = build_report(*wheel, tickets)
         text = attach_report(text, report)

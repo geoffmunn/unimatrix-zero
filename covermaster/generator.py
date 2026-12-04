@@ -6,7 +6,8 @@ callback so the user interface can mirror it:
 
     ("status", uncovered, covered_percent)   coverage after the latest change
     ("ticket", ticket)                       a ticket was appended
-    ("replace", index, ticket)               the optimizer changed a ticket
+    ("replace", index, ticket)               auto optimize changed a ticket
+    ("wheel", tickets, locked)               the wheel optimizer has a better wheel
     ("sampled", count)                       tickets examined for the last pick
     ("progress", fraction)                   progress of the current search
     ("note", text)                           status-bar text
@@ -20,6 +21,7 @@ from typing import Callable, Optional, Sequence
 
 import numpy as np
 
+from .anneal import FAILURES_ALLOWED, rearrange, shrink
 from .cover import Cover, CoverError, TestResult, Ticket
 from .engine import CancelCheck, CoverageEngine, count_uncovered
 
@@ -154,6 +156,52 @@ def optimize(
         scans_without_improvement = 0 if outcome == IMPROVED else scans_without_improvement + 1
     emit("note", "Exhausted.")
     return True
+
+
+def optimize_wheel(
+    parameters: tuple[int, int, int, int],
+    tickets: Sequence[Ticket],
+    locked: Sequence[bool],
+    seconds: float,
+    emit: Emit,
+    cancel: CancelCheck,
+    rng: Optional[np.random.Generator] = None,
+) -> None:
+    """The Wheel Optimizer of the window, by annealing (see anneal.py).
+
+    A wheel that is not complete has its unlocked lines rearranged for up
+    to `seconds` to cover more.  Once it is complete, lines are taken out
+    and the rest rearranged, `seconds` an attempt, until FAILURES_ALLOWED
+    attempts in a row have failed.  Every better wheel is sent as ("wheel", tickets, locked)
+    followed by its ("status", uncovered, covered_percent).
+    """
+    if all(locked):
+        raise CoverError("All lines are locked")
+    total = comb(parameters[0], parameters[3])
+
+    def show(uncovered: int) -> None:
+        emit("status", uncovered, (total - uncovered) / total * 100.0)
+
+    def send(wheel: Sequence[Ticket], locks: Sequence[bool], uncovered: int) -> None:
+        emit("wheel", list(wheel), list(locks))
+        show(uncovered)
+
+    uncovered = count_uncovered(*parameters, tickets)
+    show(uncovered)
+    if uncovered:
+        emit("note", "Covering more . . .")
+        tickets, uncovered = rearrange(parameters, tickets, seconds, rng, cancel, locked, show)
+        send(tickets, locked, uncovered)
+        if uncovered:
+            emit("note", "Process Halted." if cancel() else "Not complete in the time allowed.")
+            return
+    emit("note", "Looking for a smaller wheel . . .")
+    locks = list(locked)
+    wheel = shrink(
+        parameters, tickets, seconds, rng, cancel, lambda smaller: send(smaller, locks, 0), locks,
+        FAILURES_ALLOWED,
+    )
+    emit("note", "Process Halted." if cancel() else f"No smaller wheel found: {len(wheel)} lines.")
 
 
 def _stop_reached(options: GenerateOptions, engine: CoverageEngine, ticket_count: int) -> bool:

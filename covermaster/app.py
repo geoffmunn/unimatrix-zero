@@ -26,10 +26,9 @@ from .generator import (
     STOP_AT_REQUIRED_COVER,
     GenerateOptions,
     METHOD_NAMES,
-    build_engine,
     generate,
     measure_cover,
-    optimize,
+    optimize_wheel,
 )
 
 FILE_TYPES = [
@@ -931,8 +930,17 @@ class GenerateDialog(WorkerDialog):
 
 
 class OptimizerDialog(WorkerDialog):
+    """Rearranges the numbers on the unlocked lines (see anneal.py).
+
+    A wheel that is not complete is rearranged to cover more.  A complete
+    wheel is made smaller: lines are taken out and the rest rearranged until
+    everything is covered again, for as long as that succeeds.
+    """
+
     title = "Wheel Optimizer"
     error_title = "Cannot Continue..."
+    # Remembered between openings.
+    remembered = {"seconds": "10"}
 
     def __init__(self, main: MainWindow):
         super().__init__(main)
@@ -948,12 +956,16 @@ class OptimizerDialog(WorkerDialog):
             _readonly_entry(body, pair[1], 12).grid(row=row, column=2, padx=3)
             self.figures[name] = pair
         self.best_uncovered: Optional[int] = None
-        ttk.Label(body, text="Line :").grid(row=3, column=0, sticky="e", pady=2)
-        self.block_var = tk.StringVar(value="0")
-        _readonly_entry(body, self.block_var, 12).grid(row=3, column=1, padx=3)
+        ttk.Label(body, text="Lines :").grid(row=3, column=0, sticky="e", pady=2)
+        self.lines_var = tk.StringVar(value=str(len(self.cover.tickets)))
+        _readonly_entry(body, self.lines_var, 12).grid(row=3, column=1, padx=3)
+        ttk.Label(body, text="Seconds per attempt :").grid(row=4, column=0, columnspan=2, sticky="e", pady=2)
+        self.seconds_var = tk.StringVar(value=self.remembered["seconds"])
+        self.seconds_entry = ttk.Entry(body, textvariable=self.seconds_var, width=12)
+        self.seconds_entry.grid(row=4, column=2, padx=3)
 
         buttons = ttk.Frame(body)
-        buttons.grid(row=4, column=0, columnspan=3, pady=(10, 0))
+        buttons.grid(row=5, column=0, columnspan=3, pady=(10, 0))
         self.start_button = ttk.Button(buttons, text="Start...", command=self.start_or_stop)
         finished = ttk.Button(buttons, text="Finished", command=self.finish)
         cancel = ttk.Button(buttons, text="Cancel", command=self.cancel)
@@ -964,16 +976,20 @@ class OptimizerDialog(WorkerDialog):
         self.show()
 
     def start(self) -> None:
+        try:
+            seconds = float(self.seconds_var.get())
+        except ValueError:
+            seconds = 0.0
+        if not 0.0 < seconds <= 86_400.0:
+            messagebox.showerror(
+                self.error_title, "Seconds per attempt must be a number above 0.", parent=self.window
+            )
+            return
+        self.remembered["seconds"] = self.seconds_var.get()
         parameters = self.cover.parameters
         tickets = list(self.cover.tickets)
         locked = list(self.cover.locked)
-
-        def work(emit: Callable[..., None], cancelled: Callable[[], bool]) -> None:
-            engine = build_engine(parameters, tickets)
-            emit("status", engine.uncovered, engine.covered_percent)
-            optimize(engine, tickets, locked, emit, cancelled)
-
-        self.run(work)
+        self.run(lambda emit, cancelled: optimize_wheel(parameters, tickets, locked, seconds, emit, cancelled))
 
     def coverage_changed(self, result: TestResult) -> None:
         figures = (format_count(result.uncovered), format_percent(result.covered_percent))
@@ -985,8 +1001,13 @@ class OptimizerDialog(WorkerDialog):
                 variable.set(text)
 
     def other_event(self, kind: str, *payload) -> None:
-        if kind == "block":
-            self.block_var.set(str(payload[0] + 1))
+        if kind == "wheel":
+            tickets, locked = payload
+            self.cover.tickets[:] = tickets
+            self.cover.locked[:] = locked
+            self.cover.modified = True
+            self.main.cover_changed()
+            self.lines_var.set(str(len(tickets)))
 
 
 def main() -> None:

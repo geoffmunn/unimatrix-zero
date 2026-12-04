@@ -259,10 +259,11 @@ if available:
 
     @njit(cache=True, nogil=True)
     def anneal_moves(
-        lines, count, open_ranks, open_size, moves, temperature, aimed_share, aimed_lines,
+        lines, movable, count, open_ranks, open_size, moves, temperature, aimed_share, aimed_lines,
         pool, match, hits, binom, uncovered, best_lines, best_uncovered,
     ):
-        """Try `moves` single-number changes to the sorted lines.
+        """Try `moves` single-number changes to the sorted lines whose indices
+        are in `movable` (the others are locked and stay as they are).
 
         count[rank] is the number of lines covering each combination of
         `hits` numbers and is kept up to date.  The first open_size entries
@@ -286,7 +287,7 @@ if available:
         their last line can then stop as soon as it is past saving, which
         is most of the time once little is left uncovered.
         """
-        line_count, pick = lines.shape
+        pick = lines.shape[1]
         stay_size, free_size = match - 1, hits - match
         free_count = pool - pick - 1
         swaps = binom[pick - 1, stay_size] * binom[free_count, free_size] if free_size <= free_count else 0
@@ -327,8 +328,8 @@ if available:
                         wanted_flag[number] = True
                     # Of a few lines, the one that has most of them.
                     shared = -1
-                    for _ in range(min(aimed_lines, line_count)):
-                        candidate = np.random.randint(line_count)
+                    for _ in range(min(aimed_lines, movable.size)):
+                        candidate = movable[np.random.randint(movable.size)]
                         overlap = 0
                         for column in range(pick):
                             if wanted_flag[lines[candidate, column]]:
@@ -356,7 +357,7 @@ if available:
                     else:
                         index = -1
             if index < 0:
-                index = np.random.randint(line_count)
+                index = movable[np.random.randint(movable.size)]
                 out = lines[index, np.random.randint(pick)]
                 # The number in this place among those not on the line.
                 into = np.random.randint(pool - pick)

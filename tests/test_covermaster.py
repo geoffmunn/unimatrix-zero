@@ -31,6 +31,7 @@ from covermaster.generator import (
     generate,
     measure_cover,
     optimize,
+    optimize_wheel,
 )
 
 PARAMETER_SETS = [
@@ -439,7 +440,7 @@ def test_command_line_writes_a_complete_wheel(tmp_path, capsys):
 
     assert cli.main(arguments) == 1                      # will not replace a wheel unasked
     assert path.read_text() == plain
-    assert cli.main(arguments + ["--optimise", "--optimise-seconds", "0.5", "--overwrite"]) == 0
+    assert cli.main(arguments + ["--optimise", "--optimise-seconds", "0.5", "--optimise-attempts", "2", "--overwrite"]) == 0
     # The optimizer is random, so only the outcome is checked: a complete wheel.
     optimised = [row for row in path.read_text().splitlines() if re.match(r"\d+ \(", row)]
     assert optimised[-1].startswith(f"{len(optimised)} (100.0%)")
@@ -610,11 +611,13 @@ def test_compiled_changes_keep_the_counts_right():
         kernel.seed_random(11)
         # A short list of uncovered combinations, so that it fills up and is remade.
         open_ranks = np.flatnonzero(engine._count == 0)[:5].copy()
+        fixed = lines[0].copy()                          # line 0 is locked
         uncovered, best_uncovered, open_size = kernel.anneal_moves(
-            lines, engine._count, open_ranks, open_ranks.size, 2_000, 0.5, 0.5, 4,
+            lines, np.arange(1, 6), engine._count, open_ranks, open_ranks.size, 2_000, 0.5, 0.5, 4,
             pool, match, hits, engine._binom, engine.uncovered, best, engine.total,
         )
         assert 0 <= open_size <= open_ranks.size
+        assert np.array_equal(lines[0], fixed) and np.array_equal(best[0], fixed)
         assert all(len(set(line)) == pick and list(line) == sorted(line) for line in lines.tolist())
         recount = anneal_module._counts(parameters, lines)
         assert np.array_equal(recount._count, engine._count)
@@ -628,12 +631,12 @@ def test_shrink_takes_out_several_lines_at_a_time(monkeypatch):
     wheel = [tuple(range(6))] * 40                      # stands in for a wheel; anneal is replaced
     attempts = []
 
-    def fake_anneal(parameters, tickets, seconds, rng, cancel):
+    def fake_anneal(parameters, tickets, seconds, rng, cancel, locked):
         attempts.append(len(tickets))
         return list(tickets) if len(tickets) >= 28 else None
 
     monkeypatch.setattr(anneal_module, "anneal", fake_anneal)
-    monkeypatch.setattr(anneal_module, "drop_unneeded_lines", lambda parameters, tickets: list(tickets))
+    monkeypatch.setattr(anneal_module, "_needed", lambda parameters, tickets, locked: [True] * len(tickets))
     smaller = shrink(parameters, wheel, 1.0)
     # 1, 2, 4 lines out; 8 fails; 4 works, then fails; 2 fails; 1 works, then fails.
     assert attempts == [39, 37, 33, 25, 29, 25, 27, 28, 27]
@@ -647,18 +650,114 @@ def test_optimise_makes_a_saved_wheel_smaller_without_rebuilding(tmp_path, capsy
     before = path.read_text()
     assert cli.main(["10", "6", "4", "4", "--results", results]) == 1          # still refused
     assert "--optimise" in capsys.readouterr().out
-    assert cli.main(["10", "6", "4", "4", "--results", results, "--optimise", "--optimise-seconds", "2"]) == 0
+    assert cli.main(["10", "6", "4", "4", "--results", results, "--optimise", "--optimise-seconds", "2", "--optimise-attempts", "1"]) == 0
     assert "Starting from the 23 lines" in capsys.readouterr().out
     _, tickets = report_module.read_result(path.read_text())
     assert len(tickets) < 23 and count_uncovered(10, 6, 4, 4, tickets) == 0
     assert before != path.read_text()
     assert not (tmp_path / "Wheel 10 6 4 4.partial.txt").exists()
+    # The file records the run and its settings ...
+    text = path.read_text()
+    assert re.search(
+        r"^Optimisation runs:\n  1: 23 to %d lines in .+ \(2 seconds per attempt, "
+        r"stop after 1 failed attempt\)$" % len(tickets), text, re.MULTILINE,
+    )
+    # ... and a later run that finds nothing smaller is added, wheel and report kept.
+    report_before = text.partition("Coverage report")[2]
+    assert cli.main(["10", "6", "4", "4", "--results", results, "--optimise",
+                     "--optimise-seconds", "0.3", "--optimise-attempts", "2"]) in (0,)
+    text = path.read_text()
+    _, again = report_module.read_result(text)
+    assert len(again) <= len(tickets) and count_uncovered(10, 6, 4, 4, again) == 0
+    assert "  2: %d to %d lines in " % (len(tickets), len(again)) in text
+    assert "(0.3 seconds per attempt, stop after 2 failed attempts)" in text
+    if len(again) == len(tickets):
+        assert again == tickets and text.partition("Coverage report")[2] == report_before
+    assert cli.load_saved_wheel(str(path), 10, 6)[2] == [
+        row.split(": ", 1)[1] for row in text.splitlines() if re.match(r"  \d+: ", row)
+    ]
 
 
 def test_durations_can_be_read_back():
     for seconds in (0.25, 59.0, 181.0, 7209.0, 6915.0):
         assert cli.parse_duration(cli.format_duration(seconds)) == seconds
     assert cli.parse_duration("nonsense") == 0.0
+
+
+@pytest.mark.parametrize("compiled", [True, False])
+def test_rearranging_leaves_locked_lines_alone_and_keeps_the_best(monkeypatch, compiled):
+    import covermaster.anneal as anneal_module
+    from covermaster import kernel
+    if compiled and not kernel.available:
+        pytest.skip("numba is not installed")
+    monkeypatch.setattr(anneal_module, "USE_KERNEL", compiled)
+    parameters = (12, 6, 3, 4)
+    rng = np.random.default_rng(4)
+    tickets = [tuple(sorted(int(n) for n in rng.permutation(12)[:6])) for _ in range(7)]
+    locked = [True, False, True, False, False, False, False]
+    before = count_uncovered(*parameters, tickets)
+    seen = []
+    lines, uncovered = anneal_module.rearrange(
+        parameters, tickets, 1.0, np.random.default_rng(2), locked=locked, improved=seen.append
+    )
+    assert lines[0] == tickets[0] and lines[2] == tickets[2] and len(lines) == 7
+    assert uncovered == count_uncovered(*parameters, lines) < before
+    assert seen == sorted(seen, reverse=True) and seen[-1] == uncovered
+    # Nothing can be done when every line is locked.
+    assert anneal_module.rearrange(parameters, tickets, 1.0, locked=[True] * 7) == (tickets, before)
+
+
+def test_shrink_keeps_locked_lines_and_their_flags_in_step():
+    parameters = (10, 6, 4, 4)
+    tickets: list = []
+    generate(parameters, tickets, [], GenerateOptions(), collect([]), lambda: False)
+    locked = [index in (0, 5, 22) for index in range(len(tickets))]
+    kept = [tickets[0], tickets[5], tickets[22]]
+    wheels = []
+    smaller = shrink(parameters, tickets, 1.0, np.random.default_rng(5), reduced=wheels.append, locked=locked)
+    assert count_uncovered(*parameters, smaller) == 0 and len(smaller) < len(tickets)
+    assert len(locked) == len(smaller) and wheels[-1] == smaller
+    assert [line for line, is_locked in zip(smaller, locked) if is_locked] == kept
+
+
+def test_window_optimizer_completes_a_wheel_then_makes_it_smaller(monkeypatch):
+    parameters = (10, 6, 4, 4)
+    full: list = []
+    generate(parameters, full, [], GenerateOptions(), collect([]), lambda: False)
+    tickets = full[:-1]                                # one line short of complete
+    locked = [index == 0 for index in range(len(tickets))]
+    events: list = []
+    monkeypatch.setattr("covermaster.generator.FAILURES_ALLOWED", 1)
+    optimize_wheel(parameters, tickets, locked, 2.0, collect(events), lambda: False, np.random.default_rng(1))
+    wheels = [event for event in events if event[0] == "wheel"]
+    statuses = [event[1] for event in events if event[0] == "status"]
+    final, final_locks = wheels[-1][1], wheels[-1][2]
+    assert statuses[0] > 0 and statuses[-1] == 0
+    assert count_uncovered(*parameters, final) == 0 and len(final) < len(tickets)
+    assert final[0] == tickets[0] and final_locks == [True] + [False] * (len(final) - 1)
+    assert events[-1][0] == "note" and "No smaller wheel found" in events[-1][1]
+
+
+def test_window_optimizer_refuses_a_fully_locked_wheel():
+    with pytest.raises(CoverError):
+        optimize_wheel((10, 6, 4, 4), [(0, 1, 2, 3, 4, 5)], [True], 1.0, collect([]), lambda: False)
+
+
+def test_shrink_ends_after_the_failures_allowed(monkeypatch):
+    import covermaster.anneal as anneal_module
+    wheel = [tuple(range(6))] * 30                      # stands in for a wheel; anneal is replaced
+    attempts = []
+
+    def fake_anneal(parameters, tickets, seconds, rng, cancel, locked):
+        attempts.append(len(tickets))
+        return list(tickets) if len(tickets) >= 28 else None
+
+    monkeypatch.setattr(anneal_module, "anneal", fake_anneal)
+    monkeypatch.setattr(anneal_module, "_needed", lambda parameters, tickets, locked: [True] * len(tickets))
+    smaller = shrink((10, 6, 4, 4), wheel, 1.0, failures_allowed=3)
+    # 29 works; 27 fails (two lines out); 28 works; then 27 fails three times running.
+    assert attempts == [29, 27, 28, 27, 27, 27]
+    assert len(smaller) == 28
 
 
 def test_annealing_gives_up_when_time_runs_out():
