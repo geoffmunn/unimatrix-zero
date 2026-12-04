@@ -570,6 +570,20 @@ def test_annealing_repairs_a_wheel_with_a_line_removed():
     assert count_uncovered(*parameters, repaired) == 0
 
 
+def test_aimed_changes_keep_lines_valid_and_repair_a_wheel(monkeypatch):
+    # Every change aimed at an uncovered combination, none random.
+    import covermaster.anneal as anneal_module
+    monkeypatch.setattr(anneal_module, "AIMED_SHARE", 1.0)
+    parameters = (12, 6, 3, 4)
+    tickets: list = []
+    generate(parameters, tickets, [], GenerateOptions(), collect([]), lambda: False)
+    repaired = anneal(parameters, tickets[1:], 20.0, np.random.default_rng(1))
+    assert repaired is not None and len(repaired) == len(tickets) - 1
+    assert all(len(set(line)) == 6 and 0 <= line[0] and line[-1] < 12 for line in repaired)
+    assert all(line == tuple(sorted(line)) for line in repaired)
+    assert count_uncovered(*parameters, repaired) == 0
+
+
 def test_annealing_gives_up_when_time_runs_out():
     assert anneal((10, 6, 4, 4), [(0, 1, 2, 3, 4, 5)], 0.2, np.random.default_rng(0)) is None
 
@@ -585,9 +599,51 @@ def test_shrink_never_returns_an_incomplete_or_larger_wheel():
     assert seen == sorted(seen, reverse=True) and seen[-1] == len(smaller)
 
 
+def test_percentages_are_never_rounded_onto_complete_or_nothing():
+    assert report_module.shown_percent(91388 / 91390 * 100) == 99.99
+    assert report_module.shown_percent(1 / 3838380 * 100) == 0.01
+    assert report_module.shown_percent(100.0) == 100.0
+    assert report_module.shown_percent(0.0) == 0.0
+    assert report_module.shown_percent(62.2075) == 62.21
+    # A row that is two combinations short of complete must not read 100.00.
+    row = report_module.HitRow(4, 4, tested=91390, covered=91388, fewest=0)
+    report = report_module.CoverageReport(40, 10, 4, 4, 1, rows=[row], best_match=[2, 0, 0, 0, 91388], number_use=[1] * 40)
+    text = report_module.format_report(report)
+    assert "| 99.99 " in text and "| 100.00 " not in text
+
+
 def test_report_states_the_fewest_possible_lines():
     fano = [(0, 1, 2), (0, 3, 4), (0, 5, 6), (1, 3, 5), (1, 4, 6), (2, 3, 6), (2, 4, 5)]
     text = report_module.format_report(report_module.build_report(7, 3, 2, 2, fano))
     assert "fewer than 7 lines: this one is as small as possible" in text
     text = report_module.format_report(report_module.build_report(7, 3, 2, 2, fano + [(0, 1, 3)]))
     assert "fewer than 7 lines (a floor" in text
+
+
+@pytest.mark.parametrize("v,k,t,m", PARAMETER_SETS)
+def test_numpy_scoring_matches_compiled_scoring(v, k, t, m, monkeypatch):
+    if not engine_module.kernel.available:
+        pytest.skip("numba is not installed")
+    engine = build_engine((v, k, t, m), random_tickets(v, k, 3, seed=8))
+    # Random order, repeats and neighbours: every way two tickets can overlap.
+    rows = np.array(random_tickets(v, k, 60, seed=9) + sorted(random_tickets(v, k, 60, seed=10)), dtype=np.uint8)
+    rows = np.concatenate([rows, rows[:5], rows[:5]])
+    positions = np.arange(comb(v, k))
+    compiled = engine.gains(rows).tolist()
+    engine.best_ticket()
+    compiled_scores = engine.gains(engine._tickets_at(positions)).tolist()
+    monkeypatch.setattr(engine_module, "USE_KERNEL", False)
+    assert engine.gains(rows).tolist() == compiled
+    assert engine.gains(engine._tickets_at(positions)).tolist() == compiled_scores
+
+
+@pytest.mark.parametrize("v,k,t,m", [(9, 4, 2, 3), (10, 5, 3, 4), (11, 6, 5, 6), (12, 6, 3, 6)])
+def test_full_search_is_the_same_without_compiled_scoring(v, k, t, m, monkeypatch):
+    def wheel():
+        tickets: list = []
+        generate((v, k, t, m), tickets, [], GenerateOptions(), collect([]), lambda: False)
+        return tickets
+
+    compiled = wheel()
+    monkeypatch.setattr(engine_module, "USE_KERNEL", False)
+    assert wheel() == compiled

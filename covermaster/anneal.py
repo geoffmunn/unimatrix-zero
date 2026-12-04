@@ -18,6 +18,8 @@ import itertools
 import math
 import random
 import time
+from bisect import bisect_right
+from math import comb
 from typing import Callable, Optional, Sequence
 
 import numpy as np
@@ -37,6 +39,12 @@ COOLING_RATIO = 1 / 6
 FIRST_RUN_SECONDS = 1.0
 # Changes between looks at the clock (and adjustments of the temperature).
 CLOCK_INTERVAL = 256
+# Share of the changes that are aimed at a combination still uncovered, and
+# how many lines are looked at to find one close to covering it.  The rest
+# of the changes are random.  On a large wheel hardly any random change
+# touches the few combinations left, so aiming matters most there.
+AIMED_SHARE = 0.5
+AIMED_LINES = 12
 # Memory for remembered hit ranks, which make trying a change cheap.
 RANK_CACHE_BYTES = 200_000_000
 
@@ -57,7 +65,7 @@ def anneal(
     The number of lines stays the same.  Returns the complete wheel, or
     None if none was found within the time allowed.
     """
-    pool, pick, _, _ = parameters
+    pool, pick, _, hits = parameters
     engine = CoverageEngine(*parameters, track_tables=False)
     lines = [tuple(sorted(ticket)) for ticket in tickets]
     for line in lines:
@@ -78,6 +86,52 @@ def anneal(
                 cache.clear()
             ranks = cache[line] = engine.hit_ranks(line)
         return ranks
+
+    # counts[size][number] = C(number, size), for turning a rank back into numbers.
+    counts = [[comb(number, size) for number in range(pool + 1)] for size in range(hits + 1)]
+    open_ranks = np.zeros(0, dtype=np.int64)
+
+    def open_combination() -> Optional[set[int]]:
+        """A combination that is still uncovered, picked at random from the
+        list last taken (None if the one picked has been covered since)."""
+        rank = int(open_ranks[chooser.randrange(open_ranks.size)])
+        if not engine._uncovered_flag[rank]:
+            return None
+        combination = set()
+        for size in range(hits, 0, -1):
+            number = bisect_right(counts[size], rank) - 1
+            combination.add(number)
+            rank -= counts[size][number]
+        return combination
+
+    def aimed_change() -> Optional[tuple[int, Ticket]]:
+        """A change that moves a line one number closer to an uncovered combination."""
+        combination = open_combination()
+        if combination is None:
+            return None
+        index, shared = 0, -1
+        for _ in range(min(AIMED_LINES, len(lines))):
+            candidate = chooser.randrange(len(lines))
+            overlap = len(combination.intersection(lines[candidate]))
+            if overlap > shared:
+                index, shared = candidate, overlap
+        old = lines[index]
+        wanted = [number for number in combination if number not in old]
+        spare = [number for number in old if number not in combination]
+        if not wanted or not spare:
+            return None
+        dropped = chooser.choice(spare)
+        changed = [number for number in old if number != dropped]
+        return index, tuple(sorted(changed + [chooser.choice(wanted)]))
+
+    def random_change() -> tuple[int, Ticket]:
+        index = chooser.randrange(len(lines))
+        old = lines[index]
+        changed = list(old)
+        changed[chooser.randrange(pick)] = chooser.choice(
+            [number for number in numbers if number not in old]
+        )
+        return index, tuple(sorted(changed))
 
     numbers = range(pool)
     deadline = time.monotonic() + seconds
@@ -103,13 +157,11 @@ def anneal(
                 if now >= run_end:
                     break
                 temperature = hot * COOLING_RATIO ** ((now - run_start) / (run_end - run_start))
+                open_ranks = np.flatnonzero(engine._uncovered_flag)
             step += 1
-            index = chooser.randrange(len(lines))
+            change_made = aimed_change() if chooser.random() < AIMED_SHARE else None
+            index, new = change_made or random_change()
             old = lines[index]
-            outside = [number for number in numbers if number not in old]
-            changed = list(old)
-            changed[chooser.randrange(pick)] = chooser.choice(outside)
-            new = tuple(sorted(changed))
             old_ranks, new_ranks = ranks_of(old), ranks_of(new)
             change = engine.exchange_change(old_ranks, new_ranks)
             if change <= 0 or chooser.random() < math.exp(-change / temperature):

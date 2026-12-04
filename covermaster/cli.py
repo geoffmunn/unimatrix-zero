@@ -26,7 +26,7 @@ from .cover import CoverError, Ticket, parse_cover_text
 from .engine import CoverageEngine, EngineError, validate_parameters
 from .anneal import shrink
 from .generator import GenerateOptions, generate
-from .report import attach_report, build_report, format_report, read_result
+from .report import attach_report, build_report, format_report, read_result, shown_percent
 
 RESULTS_DIRECTORY = "results"
 # Seconds between progress messages while a wheel is being built, and
@@ -80,7 +80,7 @@ def format_result(
     """The text of a results file for the given wheel."""
     percentages = cover_after_each_line((number_range, line_length, guarantee, picked), tickets)
     rows = [
-        f"{index} ({round(percent, 2)}%): {' '.join(str(number + 1) for number in ticket)}"
+        f"{index} ({shown_percent(percent)}%): {' '.join(str(number + 1) for number in ticket)}"
         for index, (ticket, percent) in enumerate(zip(tickets, percentages), start=1)
     ]
     header = [
@@ -148,7 +148,7 @@ class _Progress:
         now = time.monotonic()
         if now - self.last_report >= REPORT_INTERVAL:
             self.last_report = now
-            print(f"{len(self.tickets)} lines, {payload[1]:.2f}% covered", flush=True)
+            print(f"{len(self.tickets)} lines, {shown_percent(payload[1]):.2f}% covered", flush=True)
         if now - self.last_save >= CHECKPOINT_INTERVAL:
             self.save()
 

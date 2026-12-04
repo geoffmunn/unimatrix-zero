@@ -26,6 +26,15 @@ REPORT_MARKER = "*****\nCoverage report"
 # Line-by-combination cells compared at a time (one byte each, per thread).
 REPORT_CELLS = 16_000_000
 
+def shown_percent(percent: float) -> float:
+    """The percentage to two decimals, never rounded onto 100 or 0: anything
+    short of complete shows as at most 99.99, anything above nothing as at
+    least 0.01."""
+    if 0.0 < percent < 100.0:
+        return min(99.99, max(0.01, round(percent, 2)))
+    return round(percent, 2)
+
+
 _ROW = re.compile(r"\d+ \([\d.]+%\): ([\d ]+)$")
 
 
@@ -153,13 +162,13 @@ def format_report(report: CoverageReport) -> str:
         [
             [
                 f"{item.needed} if {item.picked}", str(item.tested), str(item.covered),
-                f"{item.percent:.2f}", str(item.most), str(item.fewest), f"{item.average:.2f}",
+                f"{shown_percent(item.percent):.2f}", str(item.most), str(item.fewest), f"{item.average:.2f}",
             ]
             for item in report.rows
         ],
     )
     best = [
-        f"  {right} right: {count} ({count / row.tested * 100:.2f}%)"
+        f"  {right} right: {count} ({shown_percent(count / row.tested * 100):.2f}%)"
         for right, count in enumerate(report.best_match)
         if count
     ]

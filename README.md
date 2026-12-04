@@ -8,7 +8,7 @@ built from the command line.
 
 ## Running
 
-    pip install -r requirements.txt     # numpy; Tk ships with Python
+    pip install -r requirements.txt     # numpy and numba; Tk ships with Python
     python -m covermaster               # opens the window
 
 Tests: `python -m pytest tests`
@@ -42,12 +42,16 @@ smallest wheel. `--optimise` then works on the finished wheel:
 2. one more line is taken out, and the numbers on the remaining lines are
    rearranged by simulated annealing until everything is covered again. Unlike
    the Wheel Optimizer in the window, annealing sometimes accepts a change for the
-   worse, which lets it get out of dead ends;
+   worse, which lets it get out of dead ends. Half of the changes it tries are
+   aimed: it takes a combination that is still uncovered, finds a line that
+   already has several of its numbers, and swaps in one more. The rest are
+   random. Without the aimed changes a large wheel hardly ever gets repaired,
+   because a random change rarely touches the few combinations left;
 3. step 2 repeats until it fails within `--optimise-seconds`, or the wheel reaches
    the fewest lines any wheel could have.
 
 For example 10/6/4/4 comes out of full search with 23 lines and is reduced to 20,
-the true minimum. The result is always a complete wheel, but it differs from run
+the true minimum, and 22/7/7/5 goes from 276 lines to about 270. The result is always a complete wheel, but it differs from run
 to run, and more seconds per line can find smaller wheels. The last attempt
 always uses its full time, so allow for that.
 
@@ -133,8 +137,14 @@ Find, and the optimizer's advanced ("heating") options.
   to Line length and the range is large, a new line affects nearly every candidate.
   The old scores are then kept as upper limits (adding lines never raises a
   score), and only candidates whose limit reaches the best score found so far are
-  scored again, on several processor cores. 30/6/6/3 takes a few seconds, and a
-  full 49/6/6/3 wheel (322 lines) about a minute and a half.
+  scored again, on several processor cores. 30/6/6/3 takes a couple of seconds,
+  and a full 49/6/6/3 wheel (322 lines) about a minute.
+- Scoring is compiled with numba (`covermaster/kernel.py`), which is several
+  times faster than numpy for it: about 20 million candidate lines a second for
+  40/10/6/5 on 16 cores. The first run after installing or updating takes some
+  seconds longer while numba compiles; the result is cached. If numba is not
+  installed the program still works, with the slower numpy scoring, and gives
+  the same wheels.
 - Very large wheels: the remembered scores need two bytes per candidate line
   (four when one line can cover more than 32,767 combinations), and up to 3 GB is
   used for them. 40/10/6/5 has 848 million candidate lines and needs about 1.7 GB.

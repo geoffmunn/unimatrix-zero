@@ -28,6 +28,8 @@ from typing import Callable, Iterator, Optional, Sequence
 
 import numpy as np
 
+from . import kernel
+
 MAX_POOL = 99
 # The original stopped at pick 7, match 6 and hits 7.  The engine has no such
 # limit, so the ranges are wider here; what is practical is decided by the
@@ -36,6 +38,10 @@ MIN_PICK, MAX_PICK = 3, 15
 MIN_MATCH, MAX_MATCH = 2, 14
 MIN_HITS, MAX_HITS = 2, 15
 MAX_SUBSET = max(MAX_PICK, MAX_HITS)
+
+# Score with the compiled routines in kernel.py when numba is installed;
+# otherwise (or when this is switched off) with numpy on several threads.
+USE_KERNEL = kernel.available
 
 # Rows evaluated per numpy batch when scanning candidate tickets.
 BATCH_ROWS = 200_000
@@ -81,12 +87,16 @@ def _never_cancel() -> bool:
     return False
 
 
+# Integer types the coverage tables are stored in, narrowest first.
+TABLE_TYPES = (np.int8, np.int16, np.int32)
+
+
 def _smallest_int(largest: int, at_least: type = np.int8) -> type:
-    """Smallest signed numpy integer type, from at_least up, that holds largest."""
-    for candidate in (np.int8, np.int16, np.int32):
+    """Smallest of TABLE_TYPES, from at_least up, that holds largest."""
+    for candidate in TABLE_TYPES:
         if np.dtype(candidate).itemsize >= np.dtype(at_least).itemsize and largest <= np.iinfo(candidate).max:
             return candidate
-    return np.int64
+    raise EngineError(ALLOCATION_ERROR)
 
 
 @lru_cache(maxsize=None)
@@ -261,20 +271,43 @@ class CoverageEngine:
         # Every rank used is below self.total, so 32 bits are enough; larger
         # (unused) entries are clipped rather than wrapped.
         self._binom = np.minimum(_binom_table(MAX_SUBSET), 2**31 - 1).astype(np.int32)
-        # Number of tickets covering each m-subset, and a 1/0 "uncovered" flag.
+        # Number of tickets covering each m-subset.
         self._count = np.zeros(self.total, dtype=np.uint16)
-        self._uncovered_flag = np.ones(self.total, dtype=np.uint8)
-        # _tables[s][rank(S)] = uncovered m-subsets containing the s-subset S.
-        # Each starts at its largest value, C(v - s, m - s), and is stored in
-        # the smallest integer type that holds it: scoring is limited by how
-        # much of the tables fits in the processor cache.
-        self._tables = {
-            s: np.full(size, comb(v - s, m - s), dtype=_smallest_int(comb(v - s, m - s)))
-            for s, size in table_sizes.items()
-        }
+        # _tables[s][rank(S)] = uncovered m-subsets containing the s-subset S,
+        # for s < m; for s = m it is the 1/0 "uncovered" flag of each m-subset.
+        # Each table starts at its largest value, C(v - s, m - s), and is
+        # stored in the smallest integer type that holds it: scoring is
+        # limited by how much of the tables fits in the processor cache.
+        # Tables of the same type share one array (_table_store), which is
+        # the form the compiled scoring routines take them in.
+        largest = {s: comb(v - s, m - s) for s in table_sizes}
+        largest[m] = 1
+        lengths = {**table_sizes, m: self.total}
+        types = {s: _smallest_int(value) for s, value in largest.items()}
+        self._table_store = {}
+        self._table_width = np.zeros(m + 1, dtype=np.int64)
+        self._table_offset = np.zeros(m + 1, dtype=np.int64)
+        tables = {}
+        for width, kind in enumerate(TABLE_TYPES):
+            sizes_of_kind = [s for s in sorted(types) if types[s] is kind]
+            store = np.empty(sum(lengths[s] for s in sizes_of_kind), dtype=kind)
+            offset = 0
+            for s in sizes_of_kind:
+                tables[s] = store[offset:offset + lengths[s]]
+                tables[s][:] = largest[s]
+                self._table_width[s], self._table_offset[s] = width, offset
+                offset += lengths[s]
+            self._table_store[kind] = store
+        self._uncovered_flag = tables.pop(m)
+        self._tables = tables
         self.track_tables = track_tables
         self.uncovered = self.total
         self.sizes = range(t, min(k, m) + 1)
+        # _weights[s]: what the sum of table_s over a ticket's s-subsets counts
+        # for in its gain (inclusion-exclusion; see gains).
+        self._weights = np.zeros(m + 1, dtype=np.int64)
+        for s in self.sizes:
+            self._weights[s] = comb(s - 1, t - 1) * (1 if (s - t) % 2 == 0 else -1)
         # Most m-subsets any single ticket can cover.
         self.max_gain = sum(comb(k, j) * comb(v - k, m - j) for j in self.sizes)
         # State of the fast full search, built on first use (see best_ticket):
@@ -366,6 +399,13 @@ class CoverageEngine:
     def _adjust_tables(self, rows: np.ndarray, delta: int) -> None:
         """Add delta to every table entry whose subset lies inside one of rows."""
         if not rows.shape[0] or not self._tables:
+            return
+        if USE_KERNEL:
+            binom, widths, offsets, _, *stores = self._kernel_tables()
+            kernel.adjust_tables(
+                np.ascontiguousarray(rows, dtype=np.int64), delta, self.t, self.m - 1,
+                binom, widths, offsets, *stores,
+            )
             return
         step = self._pattern_step(self.m, self.t, self.m - 1)
         for start in range(0, rows.shape[0], step):
@@ -506,17 +546,26 @@ class CoverageEngine:
             raise EngineError("This engine was created without scoring tables.")
         candidates = np.asarray(candidates)
         lowest, top = min(self.sizes), max(self.sizes)
-        tables = {s: self._tables[s] if s < self.m else self._uncovered_flag for s in self.sizes}
-        coefficients = {
-            s: comb(s - 1, self.t - 1) * (1 if (s - self.t) % 2 == 0 else -1) for s in self.sizes
-        }
         total = np.zeros(candidates.shape[0], dtype=np.int64)
+        if USE_KERNEL:
+            rows = np.ascontiguousarray(candidates, dtype=np.uint8)
+            kernel.gains_of_rows(rows, lowest, top, *self._kernel_tables(), total)
+            return total
+        tables = {s: self._tables[s] if s < self.m else self._uncovered_flag for s in self.sizes}
+        coefficients = {s: int(self._weights[s]) for s in self.sizes}
         step = self._pattern_step(candidates.shape[1], lowest, top)
         for start in range(0, candidates.shape[0], step):
             part = total[start:start + step]
             for size, ranks in self._pattern_ranks(candidates[start:start + step], lowest, top):
                 part += coefficients[size] * tables[size][ranks].sum(axis=0, dtype=np.int64)
         return total
+
+    def _kernel_tables(self) -> tuple:
+        """The table arguments shared by the compiled scoring routines."""
+        return (
+            _binom_table(MAX_SUBSET), self._table_width, self._table_offset, self._weights,
+            *(self._table_store[kind] for kind in TABLE_TYPES),
+        )
 
     def gain(self, ticket: Sequence[int]) -> int:
         row = np.asarray(sorted(ticket), dtype=np.uint8).reshape(1, -1)
@@ -596,15 +645,23 @@ class CoverageEngine:
         first candidate that has it, given the previous (best, first).
         """
         scores = self._scores
-        chunks = [
-            positions[start:start + SCORE_ROWS]
-            for start in range(0, positions.size, SCORE_ROWS)
-        ]
+        starts = range(0, positions.size, SCORE_ROWS)
+        chunks = [positions[start:start + SCORE_ROWS] for start in starts]
 
         def score(chunk: np.ndarray) -> np.ndarray:
             return self.gains(self._tickets_at(chunk))
 
-        results = _score_pool().map(score, chunks) if len(chunks) > 1 else map(score, chunks)
+        if USE_KERNEL:
+            gains = np.empty(positions.size, dtype=np.int64)
+            kernel.gains_at_positions(
+                np.ascontiguousarray(positions, dtype=np.int64), self.v, self.k,
+                min(self.sizes), max(self.sizes), *self._kernel_tables(), gains,
+            )
+            results = (gains[start:start + SCORE_ROWS] for start in starts)
+        elif len(chunks) > 1:
+            results = _score_pool().map(score, chunks)
+        else:
+            results = map(score, chunks)
         for chunk, exact in zip(chunks, results):
             scores[chunk] = exact
             top = int(exact.argmax())
