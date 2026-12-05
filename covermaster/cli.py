@@ -1,6 +1,6 @@
 """Command line: build one wheel and save it in the results directory.
 
-    python -m covermaster RANGE LINE_LENGTH PICKED GUARANTEE [--optimise]
+    python -m covermaster RANGE LINE_LENGTH PICKED GUARANTEE [--symmetric] [--optimise]
 
 The wheel is written to ``results/Wheel RANGE LINE_LENGTH PICKED GUARANTEE.txt``
 in the layout the earlier Unimatrix Zero generator used: a header, one
@@ -26,6 +26,7 @@ from .cover import CoverError, Ticket, parse_cover_text
 from .engine import CoverageEngine, EngineError, validate_parameters
 from .anneal import FAILURES_ALLOWED, shrink
 from .generator import GenerateOptions, generate
+from .symmetric import STAGE_SECONDS, symmetric_build
 from .report import REPORT_MARKER, attach_report, build_report, format_report, read_result, shown_percent
 
 RESULTS_DIRECTORY = "results"
@@ -180,9 +181,12 @@ def load_checkpoint(path: str, number_range: int, line_length: int) -> tuple[lis
 class _Progress:
     """Follows a build: prints how far it has got and saves its lines now and then."""
 
-    def __init__(self, tickets: list[Ticket], path: str, seconds_before: float) -> None:
+    def __init__(
+        self, tickets: list[Ticket], path: str, seconds_before: float, saves: bool = True
+    ) -> None:
         self.tickets = tickets            # the list generate() is filling
         self.path = path
+        self.saves = saves                # False: only report, the file is another build's
         self.started = time.monotonic() - seconds_before
         self.last_report = self.last_save = time.monotonic()
 
@@ -201,7 +205,7 @@ class _Progress:
         if now - self.last_report >= REPORT_INTERVAL:
             self.last_report = now
             print(f"{len(self.tickets)} lines, {shown_percent(payload[1]):.2f}% covered", flush=True)
-        if now - self.last_save >= CHECKPOINT_INTERVAL:
+        if self.saves and now - self.last_save >= CHECKPOINT_INTERVAL:
             self.save()
 
 
@@ -238,6 +242,20 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
         "even results from run to run; 1 is quickest",
     )
     parser.add_argument(
+        "--symmetric", action="store_true",
+        help="build the wheel twice and keep the smaller: by way of a symmetric wheel, and "
+        "with full search as usual. For the symmetric build the numbers are laid out in "
+        "grids or rings, the wheel is searched for among those that stay the same when a "
+        "grid is shifted or a ring turned, and the symmetry is then relaxed in stages. "
+        "Much smaller wheels where a layout suits the numbers",
+    )
+    parser.add_argument(
+        "--symmetric-seconds", type=float, default=STAGE_SECONDS, dest="symmetric_seconds",
+        metavar="SECONDS",
+        help="with --symmetric: how long each stage may take; every layout is tried for a "
+        "tenth of this first (default: %(default)g)",
+    )
+    parser.add_argument(
         "--overwrite", action="store_true",
         help="build the wheel again and replace the results file if it already exists"
     )
@@ -264,6 +282,8 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
         parser.error(str(error))
     if options.optimise_attempts < 1:
         parser.error("--optimise-attempts must be at least 1.")
+    if options.symmetric_seconds <= 0:
+        parser.error("--symmetric-seconds must be more than 0.")
     return options
 
 
@@ -330,6 +350,38 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
 
     progress = _Progress(tickets, partial, seconds_before)
     try:
+        if options.symmetric and (saved or continued):
+            print("--symmetric only applies to a new build; carrying on from the saved lines.")
+        elif options.symmetric:
+
+            def found(wheel: list[Ticket]) -> None:
+                # Kept in the same list, so a stopped build has a complete wheel saved.
+                tickets[:] = wheel
+                progress.save()
+
+            try:
+                symmetric_build(
+                    parameters, options.symmetric_seconds, found=found,
+                    note=lambda text: print(text, flush=True),
+                )
+            except EngineError as error:
+                print(f"{error} Building with full search only.", flush=True)
+            else:
+                # Neither build is reliably the smaller, so full search runs as well.
+                # Until it has finished, the symmetric wheel is the one saved.
+                print(f"Symmetric build: {len(tickets)} lines; now building with full search",
+                      flush=True)
+                full: list[Ticket] = []
+                generate(
+                    parameters, full, [], GenerateOptions(),
+                    _Progress(full, partial, progress.seconds, saves=False).emit, lambda: False,
+                )
+                smaller = "full search" if len(full) < len(tickets) else "symmetric"
+                print(f"Symmetric build: {len(tickets)} lines; full search: {len(full)} lines; "
+                      f"keeping the {smaller} wheel", flush=True)
+                if len(full) < len(tickets):
+                    tickets[:] = full
+                progress.save()
         if continued or not saved:
             generate(
                 parameters, tickets, [False] * len(tickets), GenerateOptions(),

@@ -12,6 +12,7 @@ import pytest
 import covermaster
 import covermaster.engine as engine_module
 import covermaster.report as report_module
+import covermaster.symmetric as symmetric_module
 from covermaster import cli
 from covermaster.anneal import anneal, drop_unneeded_lines, shrink
 from covermaster.cover import Cover, CoverError, parse_cover_text
@@ -22,6 +23,7 @@ from covermaster.engine import (
     count_uncovered_streaming,
     lex_batches,
 )
+from covermaster.symmetric import OrbitSearch, layouts, subset_orbits, symmetric_build
 from covermaster.generator import (
     METHOD_TIMED_RANDOM,
     STOP_AT_EITHER,
@@ -823,3 +825,132 @@ def test_full_search_is_the_same_without_compiled_scoring(v, k, t, m, monkeypatc
     compiled = wheel()
     monkeypatch.setattr(engine_module, "USE_KERNEL", False)
     assert wheel() == compiled
+
+
+@pytest.mark.parametrize("pool", [7, 9, 12, 20, 31])
+def test_symmetric_layouts_rearrange_the_numbers(pool):
+    found = list(layouts(pool))
+    assert found
+    for layout in found:
+        assert layout.generators
+        assert all(sorted(generator) == list(range(pool)) for generator in layout.generators)
+
+
+@pytest.mark.parametrize("pool,r,complement", [(9, 4, False), (8, 4, True), (10, 3, False)])
+def test_subset_orbits_match_brute_force(pool, r, complement):
+    generators = next(layouts(pool)).generators
+    orbits = subset_orbits(pool, r, generators, complement)
+
+    def images(subset):
+        yield from (tuple(sorted(generator[n] for n in subset)) for generator in generators)
+        if complement:
+            yield tuple(n for n in range(pool) if n not in subset)
+
+    expected = {}
+    for subset in itertools.combinations(range(pool), r):
+        if subset not in expected:
+            orbit, waiting = {subset}, [subset]
+            while waiting:
+                for image in images(waiting.pop()):
+                    if image not in orbit:
+                        orbit.add(image)
+                        waiting.append(image)
+            expected.update(dict.fromkeys(orbit, frozenset(orbit)))
+    rows = [tuple(int(n) for n in row) for row in orbits.rows]
+    assert sorted(rows) == sorted(expected)
+    for orbit in range(orbits.size.size):
+        members = {rows[rank] for rank in np.flatnonzero(orbits.index == orbit)}
+        assert members == expected[rows[orbits.first[orbit]]]
+        assert orbits.size[orbit] == len(members)
+
+
+def test_orbit_search_keeps_the_counts_right_and_the_wheel_symmetric():
+    parameters = (12, 6, 5, 6)                       # the complement is a symmetry here
+    generators = next(layouts(12)).generators
+    search = OrbitSearch(parameters, generators, True)
+    search.run(1.0, (0.5, 0.03), 3)
+    wheel = search.wheel()
+    assert len(wheel) == search.best_lines and count_uncovered(*parameters, wheel) == 0
+    lines = set(wheel)
+    for line in wheel:
+        assert tuple(n for n in range(12) if n not in line) in lines
+        assert all(tuple(sorted(g[n] for n in line)) in lines for g in generators)
+    # The running totals agree with the wheel the search is on now.
+    now = np.flatnonzero(search.taken)
+    assert search.state[1] == search.line_size[now].sum()
+    covering = np.zeros_like(search.covering)
+    for orbit in now:
+        covering[search.flat[search.starts[orbit]:search.starts[orbit + 1]]] += 1
+    assert np.array_equal(covering, search.covering)
+    assert search.state[2] == search.draw_size[covering == 0].sum()
+
+
+def test_polishing_in_complement_pairs_keeps_the_wheel_complete():
+    parameters = (12, 6, 5, 6)
+    tickets: list = []
+    generate(parameters, tickets, [], GenerateOptions(), collect([]), lambda: False)
+    search = OrbitSearch(parameters, (), True)
+    search.start_from(tickets)                       # made symmetric: every line and its complement
+    start = search.best_lines
+    assert start <= 2 * len(tickets) and search.lines_now == start
+    search.polish(1.5)
+    wheel = search.wheel()
+    assert len(wheel) == search.best_lines < start
+    assert count_uncovered(*parameters, wheel) == 0
+    assert all(tuple(n for n in range(12) if n not in line) in set(wheel) for line in wheel)
+    search.back_to_best()
+    assert search.lines_now == search.best_lines and search.state[2] == 0
+
+
+@pytest.mark.parametrize("parameters", [(12, 6, 5, 6), (10, 5, 3, 4), (9, 3, 2, 3)])
+def test_symmetric_build_gives_a_complete_wheel(parameters):
+    notes: list = []
+    smaller: list = []
+    wheel = symmetric_build(
+        parameters, 0.6, np.random.default_rng(5), found=smaller.append, note=notes.append
+    )
+    assert wheel and len(set(wheel)) == len(wheel)
+    assert count_uncovered(*parameters, wheel) == 0
+    assert smaller[-1] == wheel
+    assert [len(found) for found in smaller] == sorted((len(found) for found in smaller), reverse=True)
+    assert any(note.startswith("Keeping ") for note in notes)
+
+
+def test_a_search_cut_short_still_gives_a_complete_wheel():
+    parameters = (12, 6, 5, 6)
+    wheel = symmetric_build(parameters, 5.0, cancel=lambda: True)
+    assert count_uncovered(*parameters, wheel) == 0
+
+
+def test_symmetric_build_refuses_wheels_that_are_too_large():
+    with pytest.raises(EngineError):
+        symmetric_build((40, 10, 5, 6), 0.1)
+
+
+def test_command_line_builds_a_symmetric_wheel(tmp_path, capsys):
+    arguments = ["12", "6", "6", "5", "--symmetric", "--symmetric-seconds", "0.5",
+                 "--results", str(tmp_path)]
+    assert cli.main(arguments) == 0
+    plain = (tmp_path / "Wheel 12 6 6 5.txt").read_text()
+    lines = [tuple(int(n) - 1 for n in row.split(": ")[1].split())
+             for row in plain.splitlines() if re.match(r"\d+ \(", row)]
+    assert count_uncovered(12, 6, 5, 6, lines) == 0
+    printed = capsys.readouterr().out
+    assert "Guarantee MET" in plain and "Keeping " in printed
+    assert not list(tmp_path.glob("*.partial.txt"))
+    # Full search ran as well, and the smaller of the two wheels was saved.
+    counts = re.search(r"Symmetric build: (\d+) lines; full search: (\d+) lines; keeping the (.+) wheel", printed)
+    full: list = []
+    generate((12, 6, 5, 6), full, [], GenerateOptions(), collect([]), lambda: False)
+    assert int(counts.group(2)) == len(full)
+    assert len(lines) == min(int(counts.group(1)), len(full))
+    assert counts.group(3) == ("full search" if len(full) < int(counts.group(1)) else "symmetric")
+
+
+def test_symmetric_falls_back_to_full_search_when_the_wheel_is_too_large(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(symmetric_module, "SUBSET_LIMIT", 10)
+    arguments = ["10", "6", "5", "4", "--symmetric", "--symmetric-seconds", "0.5",
+                 "--results", str(tmp_path)]
+    assert cli.main(arguments) == 0
+    assert "Building with full search only" in capsys.readouterr().out
+    assert "Guarantee MET" in (tmp_path / "Wheel 10 6 5 4.txt").read_text()

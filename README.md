@@ -15,7 +15,7 @@ Tests: `python -m pytest tests`
 
 ### Command line
 
-    python -m covermaster RANGE LINE_LENGTH PICKED GUARANTEE [--optimise]
+    python -m covermaster RANGE LINE_LENGTH PICKED GUARANTEE [--symmetric] [--optimise]
 
 For example `python -m covermaster 10 6 4 4 --optimise`. The wheel is built with
 full search and saved as `results/Wheel 10 6 4 4.txt`, in the same layout as the
@@ -28,6 +28,8 @@ and seconds).
 | `--optimise` (or `--optimize`) | After building the wheel, try to make it smaller (see below). Slower, usually fewer lines. If the wheel is already saved, that wheel is made smaller instead of being built again. |
 | `--optimise-attempts COUNT` | How many attempts in a row must fail before `--optimise` stops (default 10). More gives smaller, more even results; 1 is quickest. |
 | `--optimise-seconds SECONDS` | How long each attempt of `--optimise` to do without more lines may take (default 30). |
+| `--symmetric` | Build the wheel twice and keep the smaller: by way of a symmetric wheel (see below), and with full search as usual. Much smaller wheels where a layout suits the numbers. |
+| `--symmetric-seconds SECONDS` | How long each stage of `--symmetric` may take (default 300); every layout is tried for a tenth of this first. |
 | `--overwrite` | Replace the results file if it already exists (otherwise nothing is built). |
 | `--restart` | Start again from nothing even if an unfinished build of this wheel was saved (see below). |
 | `--report` | Build nothing: add a coverage report to the wheel already saved for these numbers, replacing any report it has. |
@@ -80,6 +82,60 @@ that found nothing smaller, so you can see what has already been tried:
 For example 10/6/4/4 comes out of full search with 23 lines and is reduced to 20,
 the true minimum, and 22/7/7/5 goes from 276 lines to about 270. The result is always a complete wheel, but it differs from run
 to run, and more seconds per attempt can find smaller wheels.
+
+### Symmetric builds
+
+Full search and `--optimise` work a line at a time and never find the regular
+structure that the smallest known wheels have: on 20/10/10/9 they stop at about
+4240 lines, where a wheel of 3114 was known. `--symmetric` looks for that
+structure directly:
+
+1. The numbers are laid out in a pattern - square grids (3 x 3, 2 x 2, 4 x 4,
+   5 x 5, as many as fit), blocks of four, or rings - and the wheel is required
+   to stay the same when a grid is shifted along its rows or columns, the
+   numbers of a block are swapped in pairs (in every block at once, in one
+   block separately from the others, or in each block separately), or a ring
+   is turned. Lines
+   then come in whole groups (a line and everything the shifts turn it into),
+   which makes the problem hundreds of times smaller: 20/10/10/9 has 184756
+   combinations to cover, but only 1354 groups of them with its numbers in two
+   3 x 3 grids. When Range is twice Line length and twice Picked, swapping every
+   line for the numbers not on it is used as a symmetry as well.
+2. Each layout is tried for a tenth of `--symmetric-seconds`, by annealing over
+   whole groups of lines (a group is put in or taken out, at a cost of its lines
+   against the combinations it covers). The layout with the smallest wheel is
+   kept and given the full time.
+3. The symmetry is then relaxed in stages: half of the shifts are given up each
+   time, and the search carries on from the wheel it has, which lets it drop
+   lines that only the symmetry was asking for.
+4. Where the complement is a symmetry (see 1), step 3 is replaced by polishing
+   in complement pairs, which works better there: all the shifts are given up
+   at once, a line and its complement are taken out, and the rest are
+   rearranged a number at a time until everything is covered again. How far
+   this gets is largely luck - runs from the same 3276-line wheel ended anywhere
+   from 3112 to 3146 lines, nearly all of it in the first few minutes - so it
+   is tried four times from the symmetric wheel, `--symmetric-seconds` each,
+   and the best of those is polished for as long as a stage still finds a pair
+   to do without.
+
+Whether this helps depends on a layout suiting the numbers; where none does,
+the result can be larger than full search gives. So `--symmetric` builds the
+wheel with full search as well, after the symmetric build, prints the line
+count of each and keeps the smaller wheel (the symmetric one if they are the
+same size). `--optimise` then works on the wheel that was kept.
+
+The layouts tried and their line counts are printed as it goes. On 20/10/10/9
+the symmetric build with the default settings took 40 minutes and gave 3118
+lines (it differs from run to run), and full search then takes about 30 minutes
+and gives 4416. `--optimise`, in the same command or later, works on whichever
+wheel was kept.
+
+The symmetric search needs every possible line and every picked combination to
+be listed, so it refuses wheels with more than three million of either; the
+wheel is then built with full search only. A symmetric build is not continued
+after being stopped, but the smallest complete wheel it had found is kept (also
+if it is the full search that is stopped), and running the command again
+finishes with that wheel.
 
 ### Long builds
 
