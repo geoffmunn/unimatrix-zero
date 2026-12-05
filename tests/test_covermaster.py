@@ -23,7 +23,9 @@ from covermaster.engine import (
     count_uncovered_streaming,
     lex_batches,
 )
-from covermaster.symmetric import OrbitSearch, layouts, subset_orbits, symmetric_build
+from covermaster.symmetric import (
+    OrbitSearch, layouts, polish_wheel, subset_orbits, symmetric_build,
+)
 from covermaster.generator import (
     METHOD_TIMED_RANDOM,
     STOP_AT_EITHER,
@@ -902,18 +904,162 @@ def test_polishing_in_complement_pairs_keeps_the_wheel_complete():
     assert search.lines_now == search.best_lines and search.state[2] == 0
 
 
+def test_twin_searches_share_the_orbits_and_keep_their_own_wheels():
+    parameters = (12, 6, 5, 6)
+    search = OrbitSearch(parameters, (), True)
+    search.run(0.5, (0.5, 0.03), 2)
+    lines = search.best_lines
+    twin = search.twin()
+    assert twin.flat is search.flat and twin.lines is search.lines
+    assert twin.best_lines == symmetric_module.NO_WHEEL and not twin.taken.any()
+    twin.start_from(search.wheel())
+    twin.polish(0.5)
+    assert search.best_lines == lines and search.wheel() != [] and twin.best_lines <= lines
+    assert count_uncovered(*parameters, twin.wheel()) == 0
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_polish_wheel_works_in_rounds_and_returns_the_smallest_wheel(workers):
+    parameters = (12, 6, 5, 6)
+    tickets: list = []
+    generate(parameters, tickets, [], GenerateOptions(), collect([]), lambda: False)
+    notes: list = []
+    smaller: list = []
+    wheel = polish_wheel(
+        parameters, tickets, 0.4, found=smaller.append, note=notes.append, workers=workers
+    )
+    assert count_uncovered(*parameters, wheel) == 0
+    assert len(wheel) <= len(tickets)
+    assert all(count_uncovered(*parameters, found) == 0 for found in smaller)
+    assert (smaller[-1] == wheel) if smaller else (wheel == sorted(tickets))
+    rounds = [note for note in notes if note.startswith("Polishing in complement pairs, round")]
+    # It stops after three rounds in a row that found nothing.
+    assert len(rounds) >= 3 and all("(nothing smaller)" in note for note in rounds[-3:])
+    assert all("(nothing smaller)" not in note for note in rounds[:-3][-1:])
+
+
+def test_polish_wheel_refuses_an_incomplete_wheel():
+    with pytest.raises(EngineError):
+        polish_wheel((12, 6, 5, 6), [(0, 1, 2, 3, 4, 5)], 0.2, workers=1)
+
+
+def test_command_line_polishes_a_saved_wheel(tmp_path, capsys):
+    arguments = ["12", "6", "6", "5", "--results", str(tmp_path)]
+    assert cli.main(arguments) == 0
+    path = tmp_path / "Wheel 12 6 6 5.txt"
+
+    def saved_lines():
+        return [tuple(int(n) - 1 for n in row.split(": ")[1].split())
+                for row in path.read_text().splitlines() if re.match(r"\d+ \(", row)]
+
+    before = saved_lines()
+    capsys.readouterr()
+    assert cli.main(arguments + ["--symmetric", "--symmetric-seconds", "0.4"]) == 0
+    printed = capsys.readouterr().out
+    after = saved_lines()
+    assert f"Polishing the {len(before)} lines in complement pairs" in printed
+    assert "Keeping " not in printed                 # nothing was built
+    assert count_uncovered(12, 6, 5, 6, after) == 0 and len(after) <= len(before)
+    assert f"{len(before)} to {len(after)} lines in " in path.read_text()
+    assert "polished in complement pairs, 0.4 seconds per round" in path.read_text()
+    assert not list(tmp_path.glob("*.partial.txt"))
+
+
+def test_command_line_seed_decides_the_symmetric_wheel(tmp_path):
+    def build(folder, seed):
+        arguments = ["12", "6", "6", "5", "--symmetric", "--symmetric-seconds", "0.3", "--no-report",
+                     "--seed", str(seed), "--results", str(tmp_path / folder)]
+        assert cli.main(arguments) == 0
+        text = (tmp_path / folder / "Wheel 12 6 6 5.txt").read_text()
+        return [row.split(": ")[1] for row in text.splitlines() if re.match(r"\d+ \(", row)]
+
+    assert build("a", 7) == build("b", 7)
+
+
+def test_command_line_does_not_polish_a_saved_wheel_without_complement_pairs(tmp_path, capsys):
+    arguments = ["9", "3", "3", "2", "--results", str(tmp_path)]
+    assert cli.main(arguments) == 0
+    assert cli.main(arguments + ["--symmetric"]) == 1
+    assert "already exists" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("parameters", [(12, 6, 5, 6), (10, 5, 3, 4), (9, 3, 2, 3)])
 def test_symmetric_build_gives_a_complete_wheel(parameters):
     notes: list = []
     smaller: list = []
     wheel = symmetric_build(
-        parameters, 0.6, np.random.default_rng(5), found=smaller.append, note=notes.append
+        parameters, 0.6, 5, found=smaller.append, note=notes.append
     )
     assert wheel and len(set(wheel)) == len(wheel)
     assert count_uncovered(*parameters, wheel) == 0
     assert smaller[-1] == wheel
     assert [len(found) for found in smaller] == sorted((len(found) for found in smaller), reverse=True)
     assert any(note.startswith("Keeping ") for note in notes)
+
+
+def test_the_same_seed_gives_the_same_symmetric_wheel():
+    parameters = (12, 6, 5, 6)                       # relaxed and polished by several threads
+    first = symmetric_build(parameters, 0.5, 3)
+    assert symmetric_build(parameters, 0.5, 3) == first
+    assert count_uncovered(*parameters, first) == 0
+    plain = (10, 5, 3, 4)                            # relaxed in stages, one search
+    assert symmetric_build(plain, 0.5, 3) == symmetric_build(plain, 0.5, 3)
+
+
+def test_frozen_lines_stay_in_the_wheel_and_the_rest_is_searched():
+    parameters = (12, 6, 5, 6)
+    tickets: list = []
+    generate(parameters, tickets, [], GenerateOptions(), collect([]), lambda: False)
+    search = OrbitSearch(parameters, (), True)
+    search.start_from(tickets)
+    whole = search.wheel()
+    frozen = whole[:20] + [tuple(n for n in range(12) if n not in line) for line in whole[:20]]
+    frozen = sorted(set(frozen))
+    search.freeze(frozen)
+    assert search.best_lines == symmetric_module.NO_WHEEL and not search.taken.any()
+    # What the frozen lines cover is covered already, and they are not tried.
+    assert search.state[2] == count_uncovered(*parameters, frozen)
+    assert not search._frozen[search._free].any()
+    search.start_from(whole)
+    assert search.lines_now == len(whole) and search.state[1] == len(whole) - len(frozen)
+    search.polish(1.0)
+    search.run(0.5, (0.22, 0.045), 2)
+    wheel = search.wheel()
+    assert len(wheel) == search.best_lines <= len(whole)
+    assert set(frozen) <= set(wheel) and count_uncovered(*parameters, wheel) == 0
+    search.freeze(())                                # let go of them again
+    search.start_from(wheel)
+    assert search.lines_now == len(wheel) == search.state[1]
+
+
+def test_polish_wheel_keeps_frozen_lines_until_the_last_rounds():
+    parameters = (12, 6, 5, 6)
+    tickets: list = []
+    generate(parameters, tickets, [], GenerateOptions(), collect([]), lambda: False)
+    search = OrbitSearch(parameters, (), True)
+    search.start_from(tickets)
+    whole = search.wheel()
+    frozen = sorted(set(whole[:10] + [tuple(n for n in range(12) if n not in line) for line in whole[:10]]))
+    notes: list = []
+    smaller: list = []
+    wheel = polish_wheel(parameters, whole, 0.3, found=smaller.append, note=notes.append,
+                         workers=2, frozen=frozen)
+    assert count_uncovered(*parameters, wheel) == 0 and len(wheel) <= len(whole)
+    thaw = notes.index("Letting go of the frozen lines")
+    assert thaw >= 3 and "(nothing smaller)" in notes[-1]
+    # Every wheel found while they were frozen has them all.
+    before_thaw = [found for found in smaller if len(found) >= len(wheel)]
+    assert all(count_uncovered(*parameters, found) == 0 for found in smaller)
+    assert wheel == polish_wheel(parameters, whole, 0.3, workers=2, frozen=frozen)
+
+
+def test_lines_in_whole_orbits_of_a_layout_are_found():
+    generators = next(layouts(12)).generators
+    orbits = subset_orbits(12, 6, generators, True)
+    first = [tuple(int(n) for n in row) for row in orbits.rows[orbits.index == 0]]
+    second = [tuple(int(n) for n in row) for row in orbits.rows[orbits.index == 5]]
+    wheels = [sorted(first + second), sorted(first + second[:-1])]
+    assert sorted(symmetric_module._whole_orbits(12, generators, wheels)) == sorted(first)
 
 
 def test_a_search_cut_short_still_gives_a_complete_wheel():

@@ -26,7 +26,7 @@ from .cover import CoverError, Ticket, parse_cover_text
 from .engine import CoverageEngine, EngineError, validate_parameters
 from .anneal import FAILURES_ALLOWED, shrink
 from .generator import GenerateOptions, generate
-from .symmetric import STAGE_SECONDS, symmetric_build
+from .symmetric import SEED, STAGE_SECONDS, has_complement, polish_wheel, symmetric_build
 from .report import REPORT_MARKER, attach_report, build_report, format_report, read_result, shown_percent
 
 RESULTS_DIRECTORY = "results"
@@ -247,13 +247,21 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
         "with full search as usual. For the symmetric build the numbers are laid out in "
         "grids or rings, the wheel is searched for among those that stay the same when a "
         "grid is shifted or a ring turned, and the symmetry is then relaxed in stages. "
-        "Much smaller wheels where a layout suits the numbers",
+        "Much smaller wheels where a layout suits the numbers. If the wheel is already "
+        "saved, and Range is twice Line length and twice Picked, the saved wheel is "
+        "polished in complement pairs instead of being built again",
     )
     parser.add_argument(
         "--symmetric-seconds", type=float, default=STAGE_SECONDS, dest="symmetric_seconds",
         metavar="SECONDS",
-        help="with --symmetric: how long each stage may take; every layout is tried for a "
-        "tenth of this first (default: %(default)g)",
+        help="with --symmetric: how long each stage, and each round of polishing, may "
+        "take; every layout is tried for a tenth of this first (default: %(default)g)",
+    )
+    parser.add_argument(
+        "--seed", type=int, default=SEED, metavar="NUMBER",
+        help="with --symmetric: the seed of its random choices. The same seed gives the same "
+        "wheel every time, on a faster or slower machine too; another seed gives another "
+        "wheel, a few lines smaller or larger (default: %(default)d)",
     )
     parser.add_argument(
         "--overwrite", action="store_true",
@@ -316,12 +324,13 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     if options.report:
         return _report_saved_wheel(path, wheel)
     saved = os.path.isfile(path) and not options.overwrite
-    if saved and not options.optimise:
+    parameters = (options.range, options.line_length, options.guarantee, options.picked)
+    # A saved wheel can be polished only where the complement is a symmetry.
+    polishing = saved and options.symmetric and has_complement(parameters)
+    if saved and not (options.optimise or polishing):
         print(f"{path} already exists; use --optimise to make that wheel smaller, "
               "or --overwrite to build it again.")
         return 1
-
-    parameters = (options.range, options.line_length, options.guarantee, options.picked)
     tickets: list[Ticket] = []
     seconds_before = 0.0
     partial = checkpoint_path(path)
@@ -350,7 +359,26 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
 
     progress = _Progress(tickets, partial, seconds_before)
     try:
-        if options.symmetric and (saved or continued):
+        if polishing:
+            # Symmetric polish of a saved wheel (see polish_wheel).
+            print(f"Polishing the {len(tickets)} lines in complement pairs", flush=True)
+            lines_before, started = len(tickets), progress.seconds
+
+            def polished(wheel: list[Ticket]) -> None:
+                # Kept in the same list, so a stopped run continues from here.
+                tickets[:] = wheel
+                progress.save()
+
+            polish_wheel(
+                parameters, list(tickets), options.symmetric_seconds, found=polished,
+                note=lambda text: print(text, flush=True), seed=options.seed,
+            )
+            runs.append(
+                f"{lines_before} to {len(tickets)} lines in "
+                f"{format_duration(progress.seconds - started)} (polished in complement "
+                f"pairs, {options.symmetric_seconds:g} seconds per round, seed {options.seed})"
+            )
+        elif options.symmetric and (saved or continued):
             print("--symmetric only applies to a new build; carrying on from the saved lines.")
         elif options.symmetric:
 
@@ -361,7 +389,7 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
 
             try:
                 symmetric_build(
-                    parameters, options.symmetric_seconds, found=found,
+                    parameters, options.symmetric_seconds, options.seed, found=found,
                     note=lambda text: print(text, flush=True),
                 )
             except EngineError as error:

@@ -28,8 +28,9 @@ and seconds).
 | `--optimise` (or `--optimize`) | After building the wheel, try to make it smaller (see below). Slower, usually fewer lines. If the wheel is already saved, that wheel is made smaller instead of being built again. |
 | `--optimise-attempts COUNT` | How many attempts in a row must fail before `--optimise` stops (default 10). More gives smaller, more even results; 1 is quickest. |
 | `--optimise-seconds SECONDS` | How long each attempt of `--optimise` to do without more lines may take (default 30). |
-| `--symmetric` | Build the wheel twice and keep the smaller: by way of a symmetric wheel (see below), and with full search as usual. Much smaller wheels where a layout suits the numbers. |
-| `--symmetric-seconds SECONDS` | How long each stage of `--symmetric` may take (default 300); every layout is tried for a tenth of this first. |
+| `--symmetric` | Build the wheel twice and keep the smaller: by way of a symmetric wheel (see below), and with full search as usual. Much smaller wheels where a layout suits the numbers. If the wheel is already saved and Range is twice Line length and twice Picked, that wheel is polished instead (see below). |
+| `--symmetric-seconds SECONDS` | How long each stage of `--symmetric`, and each round of polishing, may take (default 300); every layout is tried for a tenth of this first. |
+| `--seed NUMBER` | The seed of the random choices of `--symmetric` (default 2). The same seed gives the same wheel every time; another seed gives another wheel. |
 | `--overwrite` | Replace the results file if it already exists (otherwise nothing is built). |
 | `--restart` | Start again from nothing even if an unfinished build of this wheel was saved (see below). |
 | `--report` | Build nothing: add a coverage report to the wheel already saved for these numbers, replacing any report it has. |
@@ -108,15 +109,38 @@ structure directly:
 3. The symmetry is then relaxed in stages: half of the shifts are given up each
    time, and the search carries on from the wheel it has, which lets it drop
    lines that only the symmetry was asking for.
-4. Where the complement is a symmetry (see 1), step 3 is replaced by polishing
-   in complement pairs, which works better there: all the shifts are given up
-   at once, a line and its complement are taken out, and the rest are
-   rearranged a number at a time until everything is covered again. How far
-   this gets is largely luck - runs from the same 3276-line wheel ended anywhere
-   from 3112 to 3146 lines, nearly all of it in the first few minutes - so it
-   is tried four times from the symmetric wheel, `--symmetric-seconds` each,
-   and the best of those is polished for as long as a stage still finds a pair
-   to do without.
+4. Where the complement is a symmetry (see 1), step 3 is done more carefully,
+   by ten searches at once, each on a processor core of its own, in rounds of
+   `--symmetric-seconds`. After a round that found a smaller wheel every search
+   moves on to it; otherwise each carries on from where it was.
+   - Half of the shifts are given up, as in step 3. Most of the wheel comes
+     through this unchanged - on 20/10/10/9, 2376 of the 3276 lines, the same
+     ones in every search. The lines that no search has changed are then
+     *frozen*, and the symmetric wheel is relaxed again with
+     only the rest to work on: a far smaller problem, which gets further.
+   - With two shifts left, each is tried on its own by half of the searches and
+     the one that gives the smaller wheel is kept.
+   - Finally the wheel is polished in complement pairs: a line and its
+     complement are taken out and the rest are rearranged, a number at a time,
+     until everything is covered again. The frozen lines stay frozen, which
+     lets this be done at a temperature that would shake a whole wheel apart
+     and is what gets the last lines out. When three rounds in a row have
+     found nothing, the frozen lines are let go of for a last round or so.
+
+The symmetric build is seeded, and its work is counted, not timed: the same
+command gives the same wheel every time, on a faster or slower machine too
+(`--symmetric-seconds` is how long a stage takes on the machine it was measured
+on). `--seed NUMBER` gives another wheel, which can be some lines smaller or
+larger - see the figures below.
+
+If the wheel is already saved, and Range is twice Line length and twice Picked,
+`--symmetric` does not build it again: the saved wheel is polished in complement
+pairs (with nothing frozen) and replaced only if a smaller one is found, and the
+run is added to the record in the file. Ctrl+C keeps the smallest wheel found so
+far, and the same command carries on from it. A wheel that was not built in
+complement pairs (one from full search or `--optimise`) first has the complement
+of every line added, so it starts out larger and polishing may not win that
+back.
 
 Whether this helps depends on a layout suiting the numbers; where none does,
 the result can be larger than full search gives. So `--symmetric` builds the
@@ -125,10 +149,14 @@ count of each and keeps the smaller wheel (the symmetric one if they are the
 same size). `--optimise` then works on the wheel that was kept.
 
 The layouts tried and their line counts are printed as it goes. On 20/10/10/9
-the symmetric build with the default settings took 40 minutes and gave 3118
-lines (it differs from run to run), and full search then takes about 30 minutes
-and gives 4416. `--optimise`, in the same command or later, works on whichever
-wheel was kept.
+the symmetric build with the default settings gives 3080 lines, and gives the
+same 3080 lines every time it is run: the stages go 3276, 3140, 3112, 3090 and
+then 3086 and 3080 when polishing. That is with the default seed. Another seed
+gives another wheel, which is also the same every time but is usually larger
+(seed 1 gave 3098 lines and seed 3 about 3120), because only some builds find
+the smaller wheel when relaxing. The symmetric build takes about an hour and a
+half on ten cores, and full search then takes about 30 minutes and gives 4416.
+`--optimise`, in the same command or later, works on whichever wheel was kept.
 
 The symmetric search needs every possible line and every picked combination to
 be listed, so it refuses wheels with more than three million of either; the

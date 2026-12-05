@@ -20,20 +20,25 @@ shifts are given up each time - and the search carries on from the wheel it
 has, which lets go of the lines the symmetry was forcing on it.
 
 When range = 2 x line length = 2 x picked, swapping every line for the
-numbers not on it is a symmetry too, and is always included.  For such a
-wheel the staged relaxing is replaced by something that works better
-there: every other symmetry is given up at once and the wheel is polished
-in complement pairs - a pair is taken out and the rest rearranged, a
-number at a time, until everything is covered again.
+numbers not on it is a symmetry too, and is always included.  Such a wheel
+is relaxed more carefully (see _relaxed_in_pairs): by several searches at
+once, in rounds that each start from the smallest wheel so far; with the
+part of the wheel that relaxing never changes frozen, so that the searches
+work on the rest alone; and ending with a polish in complement pairs - a
+pair is taken out and the rest rearranged, a number at a time, until
+everything is covered again.
 
-Several layouts are tried briefly and the best one is kept.  On
-20/10/10/9 this gives about 3120 lines where full search and --optimise
-reach about 4240; --optimise can then be used on the result as usual.
+Several layouts are tried briefly and the best one is kept.  Everything is
+seeded and its work is counted, not timed, so the same seed gives the same
+wheel every time.
 """
 
 from __future__ import annotations
 
+import copy
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from math import comb
 from typing import Callable, Iterator, Optional, Sequence
@@ -57,13 +62,45 @@ RELAX_HEAT = (0.22, 0.045)
 TRIAL_SHARE = 0.1
 SWEEPS_PER_TRIAL = 3
 SWEEPS_PER_STAGE = 5
-# Polishing: the temperature, as a share of the largest orbit of
-# combinations, and the least seconds between wheels passed on while it runs.
-POLISH_HEAT = 0.27
-POLISH_ATTEMPTS = 4
+# Polishing: the temperatures the workers are spread over, as shares of the
+# largest orbit of combinations; the most workers (one to a processor core);
+# how many rounds in a row may find nothing before it stops; and the least
+# seconds between wheels passed on while it runs.
+POLISH_HEAT = (0.25, 0.30)
+# The same with part of the wheel frozen.  Hotter is too much for a whole
+# wheel - it shakes loose the lines that should stay - but with those
+# frozen it is what gets the rest rearranged: on 20/10/10/9 a wheel of 3088
+# lines that gave nothing more at POLISH_HEAT went to 3074 in three rounds.
+FROZEN_POLISH_HEAT = (0.45, 0.62)
+POLISH_WORKERS = 10
+POLISH_FAILED_ROUNDS = 3
+# Relaxing the symmetry of a wheel built in complement pairs: how many rounds
+# in a row may find nothing before a stage ends.
+RELAX_FAILED_ROUNDS = 1
+# Once part of the symmetric wheel has been frozen, the rest is relaxed from
+# the symmetric wheel again for this many rounds.  What every later stage
+# reaches depends on how this goes: on 20/10/10/9 about one search in
+# twenty-five finds a wheel of about 3114 lines here and the others one of
+# 3130 to 3155, and a build that has it ends near 3080 lines where one that
+# has not ends near 3098.  More rounds make it likelier to be found and take
+# five minutes each; many short attempts in place of a few long ones do not.
+RELAX_RESTARTS = 1
+# The least seconds between wheels passed on while a search runs.
 REPORT_SECONDS = 5.0
-# Seconds of compiled changes between looks at the clock.
+# A search is given its time in seconds, but what it does is counted in
+# changes tried, not read off the clock, so that the same seed always gives
+# the same wheel.  These are how much a second is taken to be: entries of
+# the lists of what each orbit covers that are gone through, when annealing
+# and when polishing (on the machine this was measured on, with every worker
+# busy).  A faster or slower machine takes less or more time and finds the
+# same wheel.
+ANNEAL_WORK_PER_SECOND = 60_000_000.0
+POLISH_WORK_PER_SECOND = 60_000_000.0
+# Seconds' worth of compiled changes between looks at whether to stop.
 SLICE_SECONDS = 0.25
+# The seed when none is given.  With it the build of 20/10/10/9 is one that
+# finds the smaller wheel when relaxing (see RELAX_RESTARTS); seed 1 is not.
+SEED = 2
 # Most lines or combinations a wheel may have for its orbits to be worked
 # out, and most (orbit of lines, orbit of combinations it covers) pairs.
 SUBSET_LIMIT = 3_000_000
@@ -78,6 +115,13 @@ Permutation = tuple[int, ...]
 
 def _never_cancel() -> bool:
     return False
+
+
+def has_complement(parameters: tuple[int, int, int, int]) -> bool:
+    """Whether swapping every line for the numbers not on it is a symmetry
+    of this wheel: range = 2 x line length = 2 x picked."""
+    pool, pick, _, hits = parameters
+    return pool == 2 * pick == 2 * hits
 
 
 def _compiled(function: Callable) -> Callable:
@@ -339,16 +383,16 @@ def _flip(orbit, taken, covering, line_size, draw_size, starts, flat, chosen, wh
 @_compiled
 def _moves(
     taken, covering, line_size, draw_size, starts, flat, back_starts, back_flat, chosen, where,
-    state, open_list, open_where, hot, cold, moves, penalty, best_taken, best,
+    state, open_list, open_where, free, frozen, hot, cold, moves, penalty, best_taken, best,
 ):
     """Try `moves` changes while cooling from hot to cold.
 
     Four in ten move an orbit that is in to one that covers something the
     same; three in ten try an orbit that is in, to take it out; the rest
-    try any orbit.  Whenever the wheel is complete with fewer lines than
-    best[0], it is copied to best_taken.
+    try any of the `free` orbits.  Frozen orbits are left alone.  Whenever
+    the wheel is complete with fewer lines than best[0], it is copied to
+    best_taken.
     """
-    orbits = taken.size
     ratio = (cold / hot) ** (1.0 / moves)
     temperature = hot
     for _ in range(moves):
@@ -358,7 +402,7 @@ def _moves(
             orbit = chosen[np.random.randint(state[0])]
             draw = flat[np.random.randint(starts[orbit], starts[orbit + 1])]
             other = back_flat[np.random.randint(back_starts[draw], back_starts[draw + 1])]
-            if taken[other]:
+            if taken[other] or frozen[other]:
                 continue
             delta = _change(orbit, taken, covering, line_size, draw_size, starts, flat, penalty)
             _flip(orbit, taken, covering, line_size, draw_size, starts, flat, chosen, where, state, open_list, open_where)
@@ -371,7 +415,7 @@ def _moves(
             if kind < 0.7 and state[0] > 0:
                 orbit = chosen[np.random.randint(state[0])]
             else:
-                orbit = np.random.randint(orbits)
+                orbit = free[np.random.randint(free.size)]
             delta = _change(orbit, taken, covering, line_size, draw_size, starts, flat, penalty)
             if delta <= 0 or np.random.random() < np.exp(-delta / temperature):
                 _flip(orbit, taken, covering, line_size, draw_size, starts, flat, chosen, where, state, open_list, open_where)
@@ -383,7 +427,7 @@ def _moves(
 @_compiled
 def _polish_moves(
     taken, covering, line_size, draw_size, starts, flat, back_starts, back_flat, beside, chosen,
-    where, state, open_list, open_where, temperature, moves,
+    where, state, open_list, open_where, frozen, temperature, moves,
 ):
     """Try `moves` exchanges of an orbit in the wheel for one beside it (a
     single number different) that is not in the wheel and has no more
@@ -393,6 +437,7 @@ def _polish_moves(
     comes in, in place of an orbit beside it, if the wheel has one.  The
     rest move a random orbit to one beside it.  An exchange that leaves more
     uncovered is accepted now and then, more rarely the more it leaves.
+    Frozen orbits (see OrbitSearch.freeze) are neither put in nor taken out.
     """
     width = beside.shape[1]
     for _ in range(moves):
@@ -412,7 +457,7 @@ def _polish_moves(
         if old < 0:
             old = chosen[np.random.randint(state[0])]
             new = beside[old, np.random.randint(width)]
-        if taken[new] or line_size[new] > line_size[old]:
+        if taken[new] or frozen[new] or line_size[new] > line_size[old]:
             continue
         before = state[2]
         _flip(old, taken, covering, line_size, draw_size, starts, flat, chosen, where, state, open_list, open_where)
@@ -465,6 +510,15 @@ class OrbitSearch:
         self.back_starts, self.back_flat = _reversed(self.starts, self.flat, self.draws.size.size)
         self.line_size = self.lines.size.astype(np.int64)
         self.draw_size = self.draws.size.astype(np.int64)
+        self._pool = pool
+        self._beside: Optional[np.ndarray] = None    # worked out when polishing starts
+        self._frozen = np.zeros(self.line_size.size, dtype=np.bool_)
+        self._frozen_lines = 0
+        self._free = np.arange(self.line_size.size, dtype=np.int64)    # orbits worth trying
+        self._empty()
+
+    def _empty(self) -> None:
+        """Start with no lines and no wheel found."""
         orbits = self.line_size.size
         self.taken = np.zeros(orbits, dtype=np.bool_)
         self.covering = np.zeros(self.draw_size.size, dtype=np.int32)
@@ -476,15 +530,63 @@ class OrbitSearch:
         self.open_where = np.arange(draw_orbits, dtype=np.int64)
         self.best = np.array([NO_WHEEL], dtype=np.int64)
         self.best_taken = np.zeros(orbits, dtype=np.bool_)
-        self._rate = 0.0                    # changes tried per second
-        self._pool = pool
         self._last_complete = NO_WHEEL
-        self._beside: Optional[np.ndarray] = None    # worked out when polishing starts
+        if self._frozen_lines:
+            # What the frozen orbits cover counts as covered for good.
+            covered = np.zeros(draw_orbits, dtype=np.bool_)
+            for orbit in np.flatnonzero(self._frozen):
+                covered[self.flat[self.starts[orbit]:self.starts[orbit + 1]]] = True
+            self.covering[covered] = 1
+            still_open = np.flatnonzero(~covered)
+            self.state[2] = self.draw_size[still_open].sum()
+            self.state[3] = still_open.size
+            self.open_where[:] = -1
+            self.open_list[:still_open.size] = still_open
+            self.open_where[still_open] = np.arange(still_open.size)
+            # Only orbits that cover something the frozen ones do not are worth trying.
+            useful = np.add.reduceat(~covered[self.flat], self.starts[:-1]) > 0
+            self._free = np.flatnonzero(useful & ~self._frozen).astype(np.int64)
+        else:
+            self._free = np.arange(orbits, dtype=np.int64)
+
+    def freeze(self, tickets: Sequence[Ticket]) -> None:
+        """Hold the orbits of these lines in the wheel for good and start
+        again with no others: the search then only works on the rest, which
+        is quicker when most of a wheel is known to stay as it is.  Freezing
+        no lines lets go of them all."""
+        self._frozen = np.zeros(self.line_size.size, dtype=np.bool_)
+        if len(tickets):
+            ranks = rank_rows(np.array([sorted(ticket) for ticket in tickets], dtype=np.int64))
+            self._frozen[self.lines.index[ranks]] = True
+        self._frozen_lines = int(self.line_size[self._frozen].sum())
+        self._empty()
+
+    def twin(self) -> "OrbitSearch":
+        """Another search under the same symmetry, starting with no lines.
+        The orbits are shared, not worked out again, so twins are cheap and
+        can each run in a thread of their own."""
+        other = copy.copy(self)
+        other._empty()
+        return other
+
+    def ready_to_polish(self) -> None:
+        """Work out what polishing needs, so that twins made after this
+        share it.  Raises EngineError if the wheel is too large for it."""
+        if self._beside is None:
+            self._beside = _beside(self._pool, self.lines)
+
+    def _with_frozen(self, lines: int) -> int:
+        return lines if lines == NO_WHEEL else lines + self._frozen_lines
+
+    def _moves_in(self, seconds: float, work_per_second: float) -> int:
+        """How many changes `seconds` is taken to be for this search."""
+        entries = max(1.0, self.flat.size / self.line_size.size)
+        return max(1, int(seconds * work_per_second / entries))
 
     @property
     def lines_now(self) -> int:
         """Lines in the last complete wheel the search was on."""
-        return int(self.state[1] if self.state[2] == 0 else self._last_complete)
+        return self._with_frozen(int(self.state[1] if self.state[2] == 0 else self._last_complete))
 
     def back_to_best(self) -> None:
         """Go back to the smallest complete wheel found."""
@@ -494,7 +596,7 @@ class OrbitSearch:
     @property
     def best_lines(self) -> int:
         """Lines in the smallest complete wheel found (NO_WHEEL if none)."""
-        return int(self.best[0])
+        return self._with_frozen(int(self.best[0]))
 
     def _flip(self, orbit: int) -> None:
         _flip(
@@ -506,7 +608,8 @@ class OrbitSearch:
         _moves(
             self.taken, self.covering, self.line_size, self.draw_size, self.starts, self.flat,
             self.back_starts, self.back_flat, self.chosen, self.where, self.state,
-            self.open_list, self.open_where, hot, cold, moves, PENALTY, self.best_taken, self.best,
+            self.open_list, self.open_where, self._free, self._frozen, hot, cold, moves, PENALTY,
+            self.best_taken, self.best,
         )
 
     def _become(self, taken: np.ndarray) -> None:
@@ -519,6 +622,7 @@ class OrbitSearch:
         ranks = rank_rows(np.array([sorted(ticket) for ticket in tickets], dtype=np.int64))
         wanted = np.zeros_like(self.taken)
         wanted[self.lines.index[ranks]] = True
+        wanted[self._frozen] = False
         self._become(wanted)
         self._note_if_complete()
 
@@ -545,32 +649,26 @@ class OrbitSearch:
         cancel: CancelCheck = _never_cancel,
         improved: Optional[Callable[[], None]] = None,
     ) -> None:
-        """Anneal for about `seconds`, in sweeps that each cool from hot to
-        cold.  Every second sweep starts again from the best wheel so far.
-        improved() is called after a sweep that found a smaller wheel."""
+        """Anneal for `seconds` (as counted changes, see ANNEAL_WORK_PER_SECOND),
+        in `sweeps` sweeps that each cool from hot to cold.  Every second
+        sweep starts again from the best wheel so far.  improved() is called
+        after a sweep that found a smaller wheel."""
         largest = float(self.line_size.max())
         hot, cold = heat[0] * largest, heat[1] * largest
-        deadline = time.monotonic() + seconds
         slices = max(1, round(seconds / sweeps / SLICE_SECONDS))
-        if not self._rate:
-            started = time.monotonic()
-            self._try(hot, hot, 2_000)
-            self._rate = 2_000 / max(time.monotonic() - started, 1e-4)
-        done = 0
+        moves = max(1, self._moves_in(seconds, ANNEAL_WORK_PER_SECOND) // (sweeps * slices))
         reported = self.best_lines
-        while time.monotonic() < deadline and not cancel():
+        for done in range(1, sweeps + 1):
+            if cancel():
+                break
             for part in range(slices):
-                moves = max(1, int(self._rate * SLICE_SECONDS))
-                started = time.monotonic()
                 self._try(
                     hot * (cold / hot) ** (part / slices),
                     hot * (cold / hot) ** ((part + 1) / slices),
                     moves,
                 )
-                self._rate = moves / max(time.monotonic() - started, 1e-4)
                 if cancel():
                     break
-            done += 1
             if self.best_lines < reported:
                 reported = self.best_lines
                 if improved:
@@ -585,19 +683,21 @@ class OrbitSearch:
         seconds: float,
         cancel: CancelCheck = _never_cancel,
         improved: Optional[Callable[[], None]] = None,
+        heat: float = sum(POLISH_HEAT) / 2,
     ) -> None:
-        """Take orbits out of a complete wheel one at a time for about
-        `seconds`, rearranging the rest each time until everything is
-        covered again.  Carries on from the wheel the search is on.
-        improved() is called now and then when a smaller wheel was found.
-        Raises EngineError if the wheel is too large for this."""
-        if self._beside is None:
-            self._beside = _beside(self._pool, self.lines)
-        temperature = POLISH_HEAT * float(self.draw_size.max())
-        deadline = time.monotonic() + seconds
-        rate = 20_000.0
+        """Take orbits out of a complete wheel one at a time for `seconds`
+        (as counted changes, see POLISH_WORK_PER_SECOND), rearranging the
+        rest each time until everything is covered again.  Carries on from
+        the wheel the search is on.  improved() is called now and then when
+        a smaller wheel was found.  Raises EngineError if the wheel is too
+        large for this."""
+        self.ready_to_polish()
+        temperature = heat * float(self.draw_size.max())
+        moves = self._moves_in(SLICE_SECONDS, POLISH_WORK_PER_SECOND)
         reported, last_report = self.best_lines, time.monotonic()
-        while time.monotonic() < deadline and not cancel():
+        for _ in range(max(1, round(seconds / SLICE_SECONDS))):
+            if cancel():
+                break
             if self.state[2] == 0:
                 self._note_if_complete()
                 if self.state[0] <= 1:
@@ -606,31 +706,27 @@ class OrbitSearch:
                     self.taken, self.covering, self.line_size, self.draw_size, self.starts,
                     self.flat, self.chosen, self.state,
                 )))
-            moves = max(1, int(rate * SLICE_SECONDS))
-            started = time.monotonic()
             _polish_moves(
                 self.taken, self.covering, self.line_size, self.draw_size, self.starts, self.flat,
                 self.back_starts, self.back_flat, self._beside, self.chosen, self.where,
-                self.state, self.open_list, self.open_where, temperature, moves,
+                self.state, self.open_list, self.open_where, self._frozen, temperature, moves,
             )
-            # A slice that ended early, with everything covered, says nothing about the rate.
-            if self.state[2]:
-                rate = moves / max(time.monotonic() - started, 1e-4)
-            if improved and self.best_lines < reported and started - last_report >= REPORT_SECONDS:
-                reported, last_report = self.best_lines, started
+            now = time.monotonic()
+            if improved and self.best_lines < reported and now - last_report >= REPORT_SECONDS:
+                reported, last_report = self.best_lines, now
                 improved()
         self._note_if_complete()
 
     def wheel(self) -> list[Ticket]:
         """The smallest complete wheel found, as lines in numerical order."""
-        ranks = np.flatnonzero(self.best_taken[self.lines.index])
+        ranks = np.flatnonzero((self.best_taken | self._frozen)[self.lines.index])
         return sorted(tuple(int(number) for number in row) for row in self.lines.rows[ranks])
 
 
 def symmetric_build(
     parameters: tuple[int, int, int, int],
     seconds: float = STAGE_SECONDS,
-    rng: Optional[np.random.Generator] = None,
+    seed: int = SEED,
     cancel: CancelCheck = _never_cancel,
     found: Optional[Callable[[list[Ticket]], None]] = None,
     note: Optional[Callable[[str], None]] = None,
@@ -640,14 +736,16 @@ def symmetric_build(
     Every layout is tried for a short while; the one that gives the
     smallest wheel gets `seconds` more, and then the symmetry is relaxed
     stage by stage, `seconds` each - or, where the complement is a symmetry,
-    the wheel is polished in complement pairs (see _polished).  found(wheel) is called with every
-    smaller complete wheel and note(text) with what is being done.  Raises
-    EngineError if the wheel is too large for this.
+    the wheel is polished in complement pairs (see polish_wheel).
+
+    The same seed gives the same wheel every time, however long the machine
+    takes over it (unless it is cancelled part of the way).  found(wheel) is
+    called with every smaller complete wheel and note(text) with what is
+    being done.  Raises EngineError if the wheel is too large for this.
     """
-    pool, pick, _, hits = parameters
-    complement = pool == 2 * pick == 2 * hits
-    rng = rng or np.random.default_rng()
-    _seed(int(rng.integers(2**31)))
+    pool = parameters[0]
+    complement = has_complement(parameters)
+    _seed(seed % 2**31)
     say = note or (lambda text: None)
     wheel: list[Ticket] = []
 
@@ -682,7 +780,10 @@ def symmetric_build(
     keep(search)
 
     if complement:
-        return _polished(parameters, wheel, seconds, cancel, keep, say)
+        try:
+            return _relaxed_in_pairs(parameters, layout, wheel, seconds, seed, cancel, found, say)
+        except EngineError:
+            return wheel                     # too large for that: the wheel stays as it is
 
     generators = layout.generators
     while len(generators) > 1 and not cancel():
@@ -698,41 +799,277 @@ def symmetric_build(
     return wheel
 
 
-def _polished(
+def polish_workers() -> int:
+    """How many searches to run at once when relaxing or polishing in
+    complement pairs.  Always the same number, whatever the machine, so that
+    a seed gives the same wheel everywhere - except where they would not run
+    compiled: there it is one, as several would only take turns."""
+    return POLISH_WORKERS if kernel.available else 1
+
+
+def _whole_orbits(pool: int, layout: Sequence[Permutation], wheels: Sequence[Sequence[Ticket]]) -> list[Ticket]:
+    """The lines that are in every one of the wheels together with everything
+    the layout's turns and shifts, and the complement, make of them."""
+    pick = len(wheels[0][0])
+    orbits = subset_orbits(pool, pick, layout, True)
+    whole = np.ones(orbits.size.size, dtype=np.bool_)
+    for wheel in wheels:
+        ranks = rank_rows(np.array(wheel, dtype=np.int64))
+        whole &= np.bincount(orbits.index[ranks], minlength=whole.size) == orbits.size
+    ranks = rank_rows(np.array(wheels[0], dtype=np.int64))
+    return [ticket for ticket, rank in zip(wheels[0], ranks) if whole[orbits.index[rank]]]
+
+
+class _Rounds:
+    """Several searches working at once, each in a thread of its own, in
+    rounds: after a round that found a smaller wheel every search moves on
+    to it, otherwise each carries on from where it was.
+
+    Each search is seeded afresh for every round and its work is counted,
+    not timed, and the wheel to go on from is chosen once all have finished
+    (the smallest; of equals, the first search's).  So the same seed gives
+    the same wheels, whichever thread happens to finish first.
+    """
+
+    def __init__(
+        self,
+        wheel: Sequence[Ticket],
+        seed: int,
+        cancel: CancelCheck,
+        found: Optional[Callable[[list[Ticket]], None]],
+    ) -> None:
+        self.best = sorted(tuple(sorted(ticket)) for ticket in wheel)
+        self.seed = seed
+        self.cancel = cancel
+        self.found = found
+        self.turn = 0                        # rounds so far, over every stage
+        self._shown = len(self.best)         # lines in the last wheel passed to found()
+        self._sent: Optional[list[Ticket]] = None    # that wheel, if a search passed it on
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+
+    def stopped(self) -> bool:
+        return self._stop.is_set() or self.cancel()
+
+    def show(self, search: OrbitSearch) -> None:
+        """Pass a search's wheel on while a round is still going, if it is
+        the smallest yet.  Which search gets here first is a matter of
+        timing, so this is only for whoever is watching."""
+        with self._lock:
+            if self.found and search.best_lines < self._shown:
+                self._shown = search.best_lines
+                self._sent = search.wheel()
+                self.found(list(self._sent))
+
+    def round(
+        self,
+        searches: Sequence[OrbitSearch],
+        work: Callable[[int, OrbitSearch], None],
+        start: Optional[list[Ticket]] = None,
+    ) -> bool:
+        """One round: work(place, search) for every search, each starting
+        from the best wheel unless it is already level with it - or all
+        from `start`, if that is given.  Returns whether a smaller wheel was
+        found."""
+        self.turn += 1
+        everyone = start is not None
+        start = self.best if start is None else start
+
+        def job(at: int) -> None:
+            search = searches[at]
+            _seed((self.seed * 1_000_003 + self.turn * 1_009 + at) % 2**31)
+            if everyone or len(start) < search.best_lines:
+                search.start_from(start)
+            work(at, search)
+
+        with ThreadPoolExecutor(len(searches)) as threads:
+            try:
+                jobs = [threads.submit(job, at) for at in range(len(searches))]
+                while wait(jobs, timeout=0.5).not_done:
+                    pass                     # in short waits, so that Ctrl+C is noticed
+                for done in jobs:
+                    done.result()
+            finally:
+                self._stop.set()             # only matters if this is being abandoned
+        self._stop.clear()
+        ahead = min(searches, key=lambda search: search.best_lines)
+        if ahead.best_lines >= len(self.best):
+            return False
+        self.best = ahead.wheel()
+        # The wheel last passed on is always the one that is gone on from.
+        if self.found and self.best != self._sent:
+            self.found(list(self.best))
+        self._shown, self._sent = len(self.best), None
+        return True
+
+
+def _relaxed_in_pairs(
     parameters: tuple[int, int, int, int],
-    symmetric: list[Ticket],
+    layout: Layout,
+    wheel: list[Ticket],
     seconds: float,
+    seed: int,
     cancel: CancelCheck,
-    keep: Callable[[OrbitSearch], None],
+    found: Optional[Callable[[list[Ticket]], None]],
     say: Callable[[str], None],
 ) -> list[Ticket]:
-    """The symmetric wheel polished in complement pairs (see OrbitSearch.polish).
+    """A symmetric wheel, of a kind where the complement is a symmetry, made
+    smaller by giving the layout's symmetry up a step at a time and then
+    polishing in complement pairs.  Everything is done by several searches
+    at once (see _Rounds), each stage for as long as its rounds of `seconds`
+    keep finding something.
 
-    How far polishing gets is largely luck - on 20/10/10/9, runs from the
-    same wheel of 3276 lines ended anywhere from 3112 to 3146, nearly all
-    of it in the first few minutes.  So it is tried POLISH_ATTEMPTS times
-    from the symmetric wheel, `seconds` each, and the best of those is then
-    polished for as long as a stage of `seconds` still finds something.
+    1. Half of the turns and shifts are given up, as in any relaxing.  Most
+       of the wheel comes through this unchanged: on 20/10/10/9, 2376 of the
+       3276 lines, the same ones in every search.  The lines that no search
+       has changed, nor anything the full layout makes of them, are then
+       frozen (see OrbitSearch.freeze) and the symmetric wheel is relaxed
+       again with only the rest to work on, which is a far smaller problem
+       and gets further: 3112 lines where the first round gives about 3140.
+       How far a build gets in the end depends on this stage: see
+       RELAX_RESTARTS.
+    2. With two turns or shifts left, each is tried on its own by half of
+       the searches, and the one that gives the smaller wheel is kept.
+       Which one is kept matters: on 20/10/10/9 one gave 3096 to 3102 lines
+       and the other 3108 to 3112.
+    3. The wheel is polished in complement pairs (see polish_wheel), the
+       frozen lines still frozen until the last few rounds.
     """
-    try:
-        search = OrbitSearch(parameters, (), True)
-        for attempt in range(1, POLISH_ATTEMPTS + 1):
-            if cancel():
-                break
-            search.start_from(symmetric)
-            before = search.best_lines
-            search.polish(seconds, cancel, lambda: keep(search))
-            keep(search)
-            say(f"Polishing in complement pairs, attempt {attempt} of {POLISH_ATTEMPTS}: "
-                f"{search.lines_now} lines" + ("" if search.best_lines < before else " (not the best)"))
-        search.back_to_best()
-        while not cancel():
-            before = search.best_lines
-            search.polish(seconds, cancel, lambda: keep(search))
-            keep(search)
-            if search.best_lines >= before:
-                break
-            say(f"{search.best_lines} lines; still polishing")
-    except EngineError:
-        pass                                 # too large to polish: the wheel stays as it is
-    return keep(None)
+    pool = parameters[0]
+    count = polish_workers()
+    rounds = _Rounds(wheel, seed, cancel, found)
+    frozen: list[Ticket] = []
+
+    def anneal(at: int, search: OrbitSearch) -> None:
+        search.run(seconds, RELAX_HEAT, SWEEPS_PER_STAGE, rounds.stopped, lambda: rounds.show(search))
+
+    def stage(options: Sequence[tuple[Permutation, ...]], freeze_after_first: bool) -> tuple[Permutation, ...]:
+        """Rounds of annealing under one of the given symmetries - the one
+        whose searches do best in the first round.  Returns it."""
+        nonlocal frozen
+        before = rounds.best
+        firsts = []
+        for generators in options:
+            search = OrbitSearch(parameters, generators, True)
+            search.freeze(frozen)
+            firsts.append(search)
+        searches = [firsts[at % len(firsts)] if at < len(firsts) else firsts[at % len(firsts)].twin()
+                    for at in range(count)]
+        failed = 0
+        first_round = True
+        restarts = 0                         # rounds still to start from the symmetric wheel
+        while failed < RELAX_FAILED_ROUNDS and not cancel():
+            smaller = rounds.round(searches, anneal, before if restarts else None)
+            failed = 0 if smaller or restarts else failed + 1
+            restarts = max(0, restarts - 1)
+            say(f"{len(rounds.best)} lines" + ("" if smaller else " (nothing smaller)"))
+            if first_round:
+                first_round = False
+                ahead = min(range(count), key=lambda at: searches[at].best_lines) % len(firsts)
+                if freeze_after_first and smaller:
+                    untouched = _whole_orbits(pool, layout.generators, [s.wheel() for s in searches])
+                    if 0 < len(untouched) < len(rounds.best):
+                        frozen = untouched
+                        # The first round has shown which lines stay.  The rest is
+                        # searched from the symmetric wheel again: that gets further
+                        # than carrying on from a wheel relaxed with nothing frozen.
+                        say(f"Freezing the {len(frozen)} lines that no search has changed "
+                            "and relaxing again")
+                        restarts = RELAX_RESTARTS
+                        for search in searches:
+                            search.freeze(frozen)
+                if len(options) > 1:
+                    # All go on under the symmetry that did best.
+                    searches = [search for at, search in enumerate(searches) if at % len(firsts) == ahead]
+                    searches += [searches[0].twin() for _ in range(count - len(searches))]
+                    firsts = [firsts[ahead]]
+                    options = [options[ahead]]
+        return tuple(options[0])
+
+    generators = layout.generators
+    first_stage = True
+    while len(generators) > 1 and not cancel():
+        if len(generators) > 2:
+            options = [generators[:len(generators) // 2]]
+        else:
+            options = [generators[:1], generators[1:]]
+        say(f"{len(rounds.best)} lines; relaxing the symmetry")
+        generators = stage(options, first_stage)
+        first_stage = False
+    if cancel():
+        return rounds.best
+    return polish_wheel(
+        parameters, rounds.best, seconds, cancel, found, say,
+        seed=seed + rounds.turn, frozen=frozen,
+    )
+
+
+def polish_wheel(
+    parameters: tuple[int, int, int, int],
+    wheel: Sequence[Ticket],
+    seconds: float = STAGE_SECONDS,
+    cancel: CancelCheck = _never_cancel,
+    found: Optional[Callable[[list[Ticket]], None]] = None,
+    note: Optional[Callable[[str], None]] = None,
+    workers: Optional[int] = None,
+    seed: int = SEED,
+    frozen: Sequence[Ticket] = (),
+) -> list[Ticket]:
+    """A complete wheel polished in complement pairs (see OrbitSearch.polish);
+    range must be 2 x line length = 2 x picked.  Returns the smallest wheel
+    found, which is the one given if nothing smaller was.
+
+    How far one polishing search gets is largely luck - on 20/10/10/9, runs
+    from the same wheel of 3276 lines ended anywhere from 3112 to 3146 after
+    five minutes.  So it is done by several workers at once, at slightly
+    different temperatures, in rounds of `seconds` (see _Rounds).
+
+    `frozen` is lines of the wheel to leave where they are (they must come
+    in complement pairs): the workers then only rearrange the rest, which is
+    about three times as fast when the frozen lines are ones that polishing
+    would never move anyway.  When POLISH_FAILED_ROUNDS rounds in a row have
+    found nothing the frozen lines are let go of, in case one of them was in
+    the way, and it ends at the next round that finds nothing.  With nothing
+    frozen it simply ends after POLISH_FAILED_ROUNDS rounds without a find.
+
+    The same seed gives the same wheel.  A line whose complement is not in
+    the wheel has it added first, so a wheel that was not built in
+    complement pairs starts out larger.  found(wheel) is called with every
+    smaller wheel and note(text) with what is being done.  Raises
+    EngineError if the wheel is too large for this.
+    """
+    say = note or (lambda text: None)
+    count = workers or polish_workers()
+    first = OrbitSearch(parameters, (), True)
+    first.ready_to_polish()
+    first.start_from(wheel)
+    if first.state[2]:
+        raise EngineError("Only a complete wheel can be polished.")
+    if first.lines_now > len(wheel):
+        say(f"With the complement of every line added the wheel has {first.lines_now} lines")
+    rounds = _Rounds(wheel, seed, cancel, found)
+    searches = [first] + [first.twin() for _ in range(count - 1)]
+    for search in searches:
+        search.freeze(frozen)
+    failed = 0
+    thawed = not len(frozen)
+
+    def polish(at: int, search: OrbitSearch) -> None:
+        low, high = POLISH_HEAT if thawed else FROZEN_POLISH_HEAT
+        heat = low + (high - low) * (at + 0.5) / count
+        search.polish(seconds, rounds.stopped, lambda: rounds.show(search), heat)
+    while not cancel():
+        smaller = rounds.round(searches, polish)
+        failed = 0 if smaller else failed + 1
+        say(f"Polishing in complement pairs, round {rounds.turn} with "
+            f"{_counted(count, 'one worker', 'workers')}: {len(rounds.best)} lines"
+            + ("" if smaller else " (nothing smaller)"))
+        if thawed and failed >= (POLISH_FAILED_ROUNDS if not len(frozen) else 1):
+            break
+        if not thawed and failed >= POLISH_FAILED_ROUNDS:
+            thawed = True
+            failed = 0
+            say("Letting go of the frozen lines")
+            for search in searches:
+                search.freeze(())
+    return rounds.best
