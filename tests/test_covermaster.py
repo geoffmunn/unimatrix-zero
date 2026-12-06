@@ -401,6 +401,17 @@ def test_drop_unneeded_lines_keeps_the_cover_complete():
     assert all(count_uncovered(*parameters, kept[:i] + kept[i + 1:]) for i in range(len(kept)))
 
 
+def _saved(directory, *wheel):
+    """The file of the smallest wheel saved in directory for these numbers."""
+    from pathlib import Path
+    return Path(cli.saved_wheel_path(str(directory), wheel))
+
+
+def _partial(directory, *wheel):
+    from pathlib import Path
+    return Path(cli.checkpoint_path(str(directory), wheel))
+
+
 def _example_result():
     """An earlier generator's results file: (range, line length, picked, cover, text)."""
     path = os.path.join(os.path.dirname(__file__), "data", "Wheel 10 6 4 4.txt")
@@ -434,7 +445,7 @@ def test_time_taken_is_written_in_words(seconds, text):
 def test_command_line_writes_a_complete_wheel(tmp_path, capsys):
     arguments = ["10", "6", "5", "4", "--results", str(tmp_path)]
     assert cli.main(arguments) == 0
-    path = tmp_path / "Wheel 10 6 5 4.txt"
+    path = _saved(tmp_path, 10, 6, 5, 4)
     plain = path.read_text()
     # range 10, line length 6, picked 5, guarantee 4 -> engine order (10, 6, 4, 5)
     lines = [tuple(int(n) - 1 for n in row.split(": ")[1].split())
@@ -481,7 +492,7 @@ def test_report_is_attached_once_and_says_whether_the_guarantee_holds(tmp_path, 
     arguments = ["9", "4", "3", "2", "--results", str(tmp_path)]
     assert cli.main(arguments + ["--report"]) == 1                # nothing saved yet
     assert cli.main(arguments + ["--no-report"]) == 0
-    path = tmp_path / "Wheel 9 4 3 2.txt"
+    path = _saved(tmp_path, 9, 4, 3, 2)
     plain = path.read_text()
     assert "Coverage report" not in plain
     assert cli.main(arguments + ["--report"]) == 0
@@ -499,15 +510,39 @@ def test_report_is_attached_once_and_says_whether_the_guarantee_holds(tmp_path, 
     assert "Guarantee NOT MET" in path.read_text()
 
 
+def test_saved_wheels_are_named_in_engine_order_and_the_smallest_is_used(tmp_path, capsys):
+    assert cli.result_file_name(20, 10, 10, 9, 3080) == "20,10,09,10=3080.txt"
+    assert cli.saved_wheel_path(str(tmp_path), (9, 4, 3, 2)) is None
+    arguments = ["9", "4", "3", "2", "--no-report", "--results", str(tmp_path)]
+    earlier = tmp_path / "Wheel 9 4 3 2.txt"
+    assert cli.main(arguments) == 0
+    built = _saved(tmp_path, 9, 4, 3, 2)
+    lines = cli.load_saved_wheel(str(built), 9, 4)[0]
+    assert built.name == f"09,04,02,03={len(lines)}.txt"
+    # A file of an earlier version is used only when there is nothing else ...
+    built.rename(earlier)
+    assert _saved(tmp_path, 9, 4, 3, 2) == earlier
+    # ... and of several wheels the one with the fewest lines, plain lines of numbers included.
+    plain = "\n".join(" ".join(f"{n + 1:02d}" for n in line) for line in lines) + "\n"
+    (tmp_path / "09,04,02,03=999.txt").write_text(plain + "1 2 3 4\n")
+    (tmp_path / f"09,04,02,03={len(lines)}.txt").write_text(plain)
+    (tmp_path / "09,04,03,02=1.txt").write_text("1 2 3 4\n")          # other numbers
+    assert _saved(tmp_path, 9, 4, 3, 2).name == f"09,04,02,03={len(lines)}.txt"
+    assert cli.load_saved_wheel(str(_saved(tmp_path, 9, 4, 3, 2)), 9, 4)[0] == lines
+    assert cli.main(arguments + ["--report"]) == 0
+    assert "Guarantee MET" in _saved(tmp_path, 9, 4, 3, 2).read_text()
+    assert cli.load_saved_wheel(str(_saved(tmp_path, 9, 4, 3, 2)), 9, 4)[0] == lines
+
+
 def test_new_wheels_get_a_report_by_default(tmp_path, capsys):
     assert cli.main(["8", "3", "4", "3", "--results", str(tmp_path)]) == 0
-    assert "Guarantee MET" in (tmp_path / "Wheel 8 3 4 3.txt").read_text()
+    assert "Guarantee MET" in _saved(tmp_path, 8, 3, 4, 3).read_text()
 
 
 def test_stopped_build_continues_from_its_saved_lines(tmp_path, capsys, monkeypatch):
     arguments = ["12", "6", "5", "4", "--no-report", "--results", str(tmp_path)]
     assert cli.main(arguments) == 0
-    path = tmp_path / "Wheel 12 6 5 4.txt"
+    path = _saved(tmp_path, 12, 6, 5, 4)
     whole = [row for row in path.read_text().splitlines() if re.match(r"\d+ \(", row)]
     assert len(whole) > 6
     path.unlink()
@@ -524,7 +559,7 @@ def test_stopped_build_continues_from_its_saved_lines(tmp_path, capsys, monkeypa
 
     monkeypatch.setattr(cli, "generate", stop_after_five_lines)
     assert cli.main(arguments) == 130
-    partial = tmp_path / "Wheel 12 6 5 4.partial.txt"
+    partial = _partial(tmp_path, 12, 6, 5, 4)
     assert not path.exists()
     saved, seconds = cli.load_checkpoint(str(partial), 12, 6)
     assert len(saved) == 5 and seconds >= 0
@@ -544,11 +579,11 @@ def test_lines_are_saved_while_a_wheel_is_built(tmp_path, capsys, monkeypatch):
         saves.append(len(tickets)), real_save(path, tickets, seconds)))
     assert cli.main(["9", "4", "3", "2", "--no-report", "--results", str(tmp_path)]) == 0
     assert saves and saves == sorted(saves)
-    assert [item.name for item in tmp_path.iterdir()] == ["Wheel 9 4 3 2.txt"]
+    assert [item.name for item in tmp_path.iterdir()] == [_saved(tmp_path, 9, 4, 3, 2).name]
 
 
 def test_unusable_saved_lines_are_not_continued(tmp_path, capsys):
-    partial = tmp_path / "Wheel 9 4 3 2.partial.txt"
+    partial = _partial(tmp_path, 9, 4, 3, 2)
     partial.write_text("1 2 3 4 5\n")
     arguments = ["9", "4", "3", "2", "--no-report", "--results", str(tmp_path)]
     assert cli.main(arguments) == 1
@@ -650,16 +685,19 @@ def test_shrink_takes_out_several_lines_at_a_time(monkeypatch):
 def test_optimise_makes_a_saved_wheel_smaller_without_rebuilding(tmp_path, capsys):
     results = str(tmp_path)
     assert cli.main(["10", "6", "4", "4", "--results", results, "--no-report"]) == 0
-    path = tmp_path / "Wheel 10 6 4 4.txt"
+    path = _saved(tmp_path, 10, 6, 4, 4)
     before = path.read_text()
     assert cli.main(["10", "6", "4", "4", "--results", results]) == 1          # still refused
     assert "--optimise" in capsys.readouterr().out
     assert cli.main(["10", "6", "4", "4", "--results", results, "--optimise", "--optimise-seconds", "2", "--optimise-attempts", "1"]) == 0
     assert "Starting from the 23 lines" in capsys.readouterr().out
+    # The smaller wheel is a new file named after its line count; the first is kept.
+    first, path = path, _saved(tmp_path, 10, 6, 4, 4)
     _, tickets = report_module.read_result(path.read_text())
     assert len(tickets) < 23 and count_uncovered(10, 6, 4, 4, tickets) == 0
-    assert before != path.read_text()
-    assert not (tmp_path / "Wheel 10 6 4 4.partial.txt").exists()
+    assert (first.name, path.name) == ("10,06,04,04=23.txt", f"10,06,04,04={len(tickets)}.txt")
+    assert first.read_text() == before
+    assert not _partial(tmp_path, 10, 6, 4, 4).exists()
     # The file records the run and its settings ...
     text = path.read_text()
     assert re.search(
@@ -670,7 +708,7 @@ def test_optimise_makes_a_saved_wheel_smaller_without_rebuilding(tmp_path, capsy
     report_before = text.partition("Coverage report")[2]
     assert cli.main(["10", "6", "4", "4", "--results", results, "--optimise",
                      "--optimise-seconds", "0.3", "--optimise-attempts", "2"]) in (0,)
-    text = path.read_text()
+    text = _saved(tmp_path, 10, 6, 4, 4).read_text()
     _, again = report_module.read_result(text)
     assert len(again) <= len(tickets) and count_uncovered(10, 6, 4, 4, again) == 0
     assert "  2: %d to %d lines in " % (len(tickets), len(again)) in text
@@ -926,7 +964,8 @@ def test_polish_wheel_works_in_rounds_and_returns_the_smallest_wheel(workers):
     notes: list = []
     smaller: list = []
     wheel = polish_wheel(
-        parameters, tickets, 0.4, found=smaller.append, note=notes.append, workers=workers
+        parameters, tickets, 0.4, found=smaller.append, note=notes.append, workers=workers,
+        chains=1
     )
     assert count_uncovered(*parameters, wheel) == 0
     assert len(wheel) <= len(tickets)
@@ -938,6 +977,22 @@ def test_polish_wheel_works_in_rounds_and_returns_the_smallest_wheel(workers):
     assert all("(nothing smaller)" not in note for note in rounds[:-3][-1:])
 
 
+def test_polish_wheel_done_several_times_over_gives_the_smallest_of_them():
+    parameters = (12, 6, 5, 6)
+    tickets: list = []
+    generate(parameters, tickets, [], GenerateOptions(), collect([]), lambda: False)
+    alone = [polish_wheel(parameters, tickets, 0.4, workers=2, seed=seed, chains=1) for seed in (7, 8)]
+    notes: list = []
+    smaller: list = []
+    both = polish_wheel(parameters, tickets, 0.4, found=smaller.append, note=notes.append,
+                        workers=2, seed=7, chains=2)
+    # Each is the polish it would be alone, with seeds 7 and 8; the first wins a tie.
+    assert both == min(alone, key=len)
+    assert (smaller[-1] == both) if smaller else (both == sorted(tickets))
+    assert [len(found) for found in smaller] == sorted({len(found) for found in smaller}, reverse=True)
+    assert any(note.startswith("Polishing in complement pairs, search 2 of 2, round 1 ") for note in notes)
+
+
 def test_polish_wheel_refuses_an_incomplete_wheel():
     with pytest.raises(EngineError):
         polish_wheel((12, 6, 5, 6), [(0, 1, 2, 3, 4, 5)], 0.2, workers=1)
@@ -946,7 +1001,7 @@ def test_polish_wheel_refuses_an_incomplete_wheel():
 def test_command_line_polishes_a_saved_wheel(tmp_path, capsys):
     arguments = ["12", "6", "6", "5", "--results", str(tmp_path)]
     assert cli.main(arguments) == 0
-    path = tmp_path / "Wheel 12 6 6 5.txt"
+    path = _saved(tmp_path, 12, 6, 6, 5)
 
     def saved_lines():
         return [tuple(int(n) - 1 for n in row.split(": ")[1].split())
@@ -970,7 +1025,7 @@ def test_command_line_seed_decides_the_symmetric_wheel(tmp_path):
         arguments = ["12", "6", "6", "5", "--symmetric", "--symmetric-seconds", "0.3", "--no-report",
                      "--seed", str(seed), "--results", str(tmp_path / folder)]
         assert cli.main(arguments) == 0
-        text = (tmp_path / folder / "Wheel 12 6 6 5.txt").read_text()
+        text = _saved(tmp_path / folder, 12, 6, 6, 5).read_text()
         return [row.split(": ")[1] for row in text.splitlines() if re.match(r"\d+ \(", row)]
 
     assert build("a", 7) == build("b", 7)
@@ -1043,14 +1098,14 @@ def test_polish_wheel_keeps_frozen_lines_until_the_last_rounds():
     notes: list = []
     smaller: list = []
     wheel = polish_wheel(parameters, whole, 0.3, found=smaller.append, note=notes.append,
-                         workers=2, frozen=frozen)
+                         workers=2, frozen=frozen, chains=1)
     assert count_uncovered(*parameters, wheel) == 0 and len(wheel) <= len(whole)
     thaw = notes.index("Letting go of the frozen lines")
     assert thaw >= 3 and "(nothing smaller)" in notes[-1]
     # Every wheel found while they were frozen has them all.
     before_thaw = [found for found in smaller if len(found) >= len(wheel)]
     assert all(count_uncovered(*parameters, found) == 0 for found in smaller)
-    assert wheel == polish_wheel(parameters, whole, 0.3, workers=2, frozen=frozen)
+    assert wheel == polish_wheel(parameters, whole, 0.3, workers=2, frozen=frozen, chains=1)
 
 
 def test_lines_in_whole_orbits_of_a_layout_are_found():
@@ -1060,6 +1115,17 @@ def test_lines_in_whole_orbits_of_a_layout_are_found():
     second = [tuple(int(n) for n in row) for row in orbits.rows[orbits.index == 5]]
     wheels = [sorted(first + second), sorted(first + second[:-1])]
     assert sorted(symmetric_module._whole_orbits(12, generators, wheels)) == sorted(first)
+
+
+def test_the_symmetric_core_of_a_wheel_is_its_whole_orbits_and_never_all_of_it():
+    generators = next(layouts(12)).generators
+    orbits = subset_orbits(12, 6, generators, True)
+    first = [tuple(int(n) for n in row) for row in orbits.rows[orbits.index == 0]]
+    second = [tuple(int(n) for n in row) for row in orbits.rows[orbits.index == 5]]
+    core = symmetric_module.symmetric_core((12, 6, 5, 6), sorted(first + second[:-1]))
+    assert set(first) <= set(core) and not set(second) & set(core)
+    # A wheel that is all whole orbits under a layout is not frozen whole by it.
+    assert len(symmetric_module.symmetric_core((12, 6, 5, 6), sorted(first + second))) < len(first + second)
 
 
 def test_a_search_cut_short_still_gives_a_complete_wheel():
@@ -1077,7 +1143,7 @@ def test_command_line_builds_a_symmetric_wheel(tmp_path, capsys):
     arguments = ["12", "6", "6", "5", "--symmetric", "--symmetric-seconds", "0.5",
                  "--results", str(tmp_path)]
     assert cli.main(arguments) == 0
-    plain = (tmp_path / "Wheel 12 6 6 5.txt").read_text()
+    plain = _saved(tmp_path, 12, 6, 6, 5).read_text()
     lines = [tuple(int(n) - 1 for n in row.split(": ")[1].split())
              for row in plain.splitlines() if re.match(r"\d+ \(", row)]
     assert count_uncovered(12, 6, 5, 6, lines) == 0
@@ -1099,4 +1165,4 @@ def test_symmetric_falls_back_to_full_search_when_the_wheel_is_too_large(tmp_pat
                  "--results", str(tmp_path)]
     assert cli.main(arguments) == 0
     assert "Building with full search only" in capsys.readouterr().out
-    assert "Guarantee MET" in (tmp_path / "Wheel 10 6 5 4.txt").read_text()
+    assert "Guarantee MET" in _saved(tmp_path, 10, 6, 5, 4).read_text()

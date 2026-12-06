@@ -74,6 +74,11 @@ POLISH_HEAT = (0.25, 0.30)
 FROZEN_POLISH_HEAT = (0.45, 0.62)
 POLISH_WORKERS = 10
 POLISH_FAILED_ROUNDS = 3
+# Polishing is done this many times over at once, each with its own workers
+# and seed and each from the same wheel, and the smallest wheel is kept.  Where
+# one ends is partly luck: on 20/10/10/9, from the same wheel of 3090 lines,
+# six of them ended at 3076, 3078, 3078, 3080, 3080 and 3082.
+POLISH_CHAINS = 2
 # Relaxing the symmetry of a wheel built in complement pairs: how many rounds
 # in a row may find nothing before a stage ends.
 RELAX_FAILED_ROUNDS = 1
@@ -1004,6 +1009,21 @@ def _relaxed_in_pairs(
     )
 
 
+def symmetric_core(parameters: tuple[int, int, int, int], wheel: Sequence[Ticket]) -> list[Ticket]:
+    """The lines of a wheel to freeze when it is polished: under the layout
+    that gives the most of them, the lines that are in the wheel together
+    with everything the layout's turns and shifts, and the complement, make
+    of them.  Empty when no layout leaves anything out to work on, or none
+    gives any."""
+    pool = parameters[0]
+    best: list[Ticket] = []
+    for layout in layouts(pool):
+        whole = _whole_orbits(pool, layout.generators, [wheel])
+        if len(best) < len(whole) < len(wheel):
+            best = whole
+    return best
+
+
 def polish_wheel(
     parameters: tuple[int, int, int, int],
     wheel: Sequence[Ticket],
@@ -1014,6 +1034,7 @@ def polish_wheel(
     workers: Optional[int] = None,
     seed: int = SEED,
     frozen: Sequence[Ticket] = (),
+    chains: Optional[int] = None,
 ) -> list[Ticket]:
     """A complete wheel polished in complement pairs (see OrbitSearch.polish);
     range must be 2 x line length = 2 x picked.  Returns the smallest wheel
@@ -1022,7 +1043,10 @@ def polish_wheel(
     How far one polishing search gets is largely luck - on 20/10/10/9, runs
     from the same wheel of 3276 lines ended anywhere from 3112 to 3146 after
     five minutes.  So it is done by several workers at once, at slightly
-    different temperatures, in rounds of `seconds` (see _Rounds).
+    different temperatures, in rounds of `seconds` (see _Rounds) - and that
+    whole polish is done `chains` times over at once (POLISH_CHAINS if not
+    given), each with its own workers and its own seed, seed + 0, 1, ..., and
+    the smallest wheel of them all is returned (the first, if they are level).
 
     `frozen` is lines of the wheel to leave where they are (they must come
     in complement pairs): the workers then only rearrange the rest, which is
@@ -1040,6 +1064,7 @@ def polish_wheel(
     """
     say = note or (lambda text: None)
     count = workers or polish_workers()
+    several = chains or (POLISH_CHAINS if kernel.available else 1)
     first = OrbitSearch(parameters, (), True)
     first.ready_to_polish()
     first.start_from(wheel)
@@ -1047,29 +1072,58 @@ def polish_wheel(
         raise EngineError("Only a complete wheel can be polished.")
     if first.lines_now > len(wheel):
         say(f"With the complement of every line added the wheel has {first.lines_now} lines")
-    rounds = _Rounds(wheel, seed, cancel, found)
-    searches = [first] + [first.twin() for _ in range(count - 1)]
+    searches = [first] + [first.twin() for _ in range(count * several - 1)]
     for search in searches:
         search.freeze(frozen)
-    failed = 0
-    thawed = not len(frozen)
+    # What has been passed on: the chains run at once, and only a wheel
+    # smaller than any of them has shown yet is.
+    lock = threading.Lock()
+    sent: list[list[Ticket]] = [list(wheel)]
 
-    def polish(at: int, search: OrbitSearch) -> None:
-        low, high = POLISH_HEAT if thawed else FROZEN_POLISH_HEAT
-        heat = low + (high - low) * (at + 0.5) / count
-        search.polish(seconds, rounds.stopped, lambda: rounds.show(search), heat)
-    while not cancel():
-        smaller = rounds.round(searches, polish)
-        failed = 0 if smaller else failed + 1
-        say(f"Polishing in complement pairs, round {rounds.turn} with "
-            f"{_counted(count, 'one worker', 'workers')}: {len(rounds.best)} lines"
-            + ("" if smaller else " (nothing smaller)"))
-        if thawed and failed >= (POLISH_FAILED_ROUNDS if not len(frozen) else 1):
-            break
-        if not thawed and failed >= POLISH_FAILED_ROUNDS:
-            thawed = True
-            failed = 0
-            say("Letting go of the frozen lines")
-            for search in searches:
-                search.freeze(())
-    return rounds.best
+    def offer(smaller: list[Ticket]) -> None:
+        with lock:
+            if len(smaller) < len(sent[0]):
+                sent[0] = smaller
+                if found:
+                    found(list(smaller))
+
+    def chain(which: int) -> list[Ticket]:
+        mine = searches[which * count:(which + 1) * count]
+        rounds = _Rounds(wheel, seed + which, cancel, offer)
+        name = f"search {which + 1} of {several}, " if several > 1 else ""
+        failed = 0
+        thawed = not len(frozen)
+
+        def polish(at: int, search: OrbitSearch) -> None:
+            low, high = POLISH_HEAT if thawed else FROZEN_POLISH_HEAT
+            heat = low + (high - low) * (at + 0.5) / count
+            search.polish(seconds, rounds.stopped, lambda: rounds.show(search), heat)
+        while not cancel():
+            smaller = rounds.round(mine, polish)
+            failed = 0 if smaller else failed + 1
+            say(f"Polishing in complement pairs, {name}round {rounds.turn} with "
+                f"{_counted(count, 'one worker', 'workers')}: {len(rounds.best)} lines"
+                + ("" if smaller else " (nothing smaller)"))
+            if thawed and failed >= (POLISH_FAILED_ROUNDS if not len(frozen) else 1):
+                break
+            if not thawed and failed >= POLISH_FAILED_ROUNDS:
+                thawed = True
+                failed = 0
+                say(f"Letting go of the frozen lines{', ' + name[:-2] if name else ''}")
+                for search in mine:
+                    search.freeze(())
+        return rounds.best
+
+    if several == 1:
+        ends = [chain(0)]
+    else:
+        with ThreadPoolExecutor(several) as threads:
+            jobs = [threads.submit(chain, which) for which in range(several)]
+            while wait(jobs, timeout=0.5).not_done:
+                pass                     # in short waits, so that Ctrl+C is noticed
+            ends = [job.result() for job in jobs]
+    best = min(ends, key=len)
+    # The last wheel passed on is the one returned, whichever chain it is from.
+    if found and len(best) < len(wheel) and best != sent[0]:
+        found(list(best))
+    return best

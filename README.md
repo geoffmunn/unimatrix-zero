@@ -18,10 +18,19 @@ Tests: `python -m pytest tests`
     python -m covermaster RANGE LINE_LENGTH PICKED GUARANTEE [--symmetric] [--optimise]
 
 For example `python -m covermaster 10 6 4 4 --optimise`. The wheel is built with
-full search and saved as `results/Wheel 10 6 4 4.txt`, in the same layout as the
-earlier Unimatrix Zero results: a header, one numbered line per wheel line with
-the cover reached so far, the line count and the time taken (in hours, minutes
-and seconds).
+full search and saved in `results`, in the same layout as the earlier Unimatrix
+Zero results: a header, one numbered line per wheel line with the cover reached
+so far, the line count and the time taken (in hours, minutes and seconds).
+
+The file is named after the wheel and its line count, two digits a number, in
+the order Range, Line length, Guarantee, Picked - `results/10,06,04,04=20.txt`
+for the example, and `20,10,09,10=3080.txt` for 20 10 10 9 with 3080 lines. A
+smaller wheel found later is saved under its own count beside the earlier one,
+which is kept, and the smallest wheel saved is the one `--optimise`,
+`--symmetric` and `--report` work on. A file of nothing but lines of numbers
+can be put there under such a name and is read too, as is a
+`Wheel 10 6 4 4.txt` saved by an earlier version when nothing else is saved for
+those numbers.
 
 | Option | Effect |
 |--------|--------|
@@ -31,7 +40,7 @@ and seconds).
 | `--symmetric` | Build the wheel twice and keep the smaller: by way of a symmetric wheel (see below), and with full search as usual. Much smaller wheels where a layout suits the numbers. If the wheel is already saved and Range is twice Line length and twice Picked, that wheel is polished instead (see below). |
 | `--symmetric-seconds SECONDS` | How long each stage of `--symmetric`, and each round of polishing, may take (default 300); every layout is tried for a tenth of this first. |
 | `--seed NUMBER` | The seed of the random choices of `--symmetric` (default 2). The same seed gives the same wheel every time; another seed gives another wheel. |
-| `--overwrite` | Replace the results file if it already exists (otherwise nothing is built). |
+| `--overwrite` | Build the wheel again even if one is already saved (otherwise nothing is built). A wheel saved with the same line count is replaced; others are kept. |
 | `--restart` | Start again from nothing even if an unfinished build of this wheel was saved (see below). |
 | `--report` | Build nothing: add a coverage report to the wheel already saved for these numbers, replacing any report it has. |
 | `--no-report` | Save a new wheel without a coverage report. |
@@ -66,8 +75,8 @@ last five minutes of which are the ten attempts that fail. `--optimise-attempts 
 gives the quick, uneven behaviour.
 
 If the wheel is already saved in `results`, `--optimise` does not build it again:
-it starts from the saved wheel and replaces the file only if it finds a smaller
-one, so a wheel can be given more time whenever you like (`--overwrite` builds it
+it starts from the smallest saved wheel and, if it finds a smaller one, saves
+that as a new file, so a wheel can be given more time whenever you like (`--overwrite` builds it
 again from nothing). Ctrl+C while optimising stops and saves the smallest wheel
 found so far.
 
@@ -120,7 +129,10 @@ structure directly:
      only the rest to work on: a far smaller problem, which gets further.
    - With two shifts left, each is tried on its own by half of the searches and
      the one that gives the smaller wheel is kept.
-   - Finally the wheel is polished in complement pairs: a line and its
+   - Finally the wheel is polished in complement pairs, twice over at once:
+     two polishes, each with ten searches and a seed of its own, start from
+     the same wheel, and the smaller of the two wheels is kept, because where
+     one polish ends is partly luck. In a polish a line and its
      complement are taken out and the rest are rearranged, a number at a time,
      until everything is covered again. The frozen lines stay frozen, which
      lets this be done at a temperature that would shake a whole wheel apart
@@ -135,7 +147,10 @@ larger - see the figures below.
 
 If the wheel is already saved, and Range is twice Line length and twice Picked,
 `--symmetric` does not build it again: the saved wheel is polished in complement
-pairs (with nothing frozen) and replaced only if a smaller one is found, and the
+pairs, with its symmetric lines frozen at first as in a build (the lines that
+are there together with everything a layout makes of them, under the layout
+that gives the most), and a smaller wheel, if one is found, is saved as a new
+file; if none is, the
 run is added to the record in the file. Ctrl+C keeps the smallest wheel found so
 far, and the same command carries on from it. A wheel that was not built in
 complement pairs (one from full search or `--optimise`) first has the complement
@@ -149,13 +164,16 @@ count of each and keeps the smaller wheel (the symmetric one if they are the
 same size). `--optimise` then works on the wheel that was kept.
 
 The layouts tried and their line counts are printed as it goes. On 20/10/10/9
-the symmetric build with the default settings gives 3080 lines, and gives the
-same 3080 lines every time it is run: the stages go 3276, 3140, 3112, 3090 and
-then 3086 and 3080 when polishing. That is with the default seed. Another seed
-gives another wheel, which is also the same every time but is usually larger
-(seed 1 gave 3098 lines and seed 3 about 3120), because only some builds find
-the smaller wheel when relaxing. The symmetric build takes about an hour and a
-half on ten cores, and full search then takes about 30 minutes and gives 4416.
+the symmetric build with the default settings gives 3076 lines, and gives the
+same 3076 lines every time it is run: the stages go 3276, 3140, 3112 and 3090,
+and the two polishes then end at 3080 and 3076. That is with the default seed.
+Another seed gives another wheel, which is also the same every time but is
+usually larger (before there were two polishes, seed 1 gave 3098 lines and
+seed 3 about 3120), because only some builds find the smaller wheel when
+relaxing. The polish wants twenty processor cores; with fewer it takes longer
+and gives the same wheel. Full search then takes about 30 minutes and gives
+4416. Two of these builds run side by side on a 22-core machine took 3 hours
+40 minutes each, full search included; one alone has not been timed.
 `--optimise`, in the same command or later, works on whichever wheel was kept.
 
 The symmetric search needs every possible line and every picked combination to
@@ -168,7 +186,7 @@ finishes with that wheel.
 ### Long builds
 
 While a wheel is being built, the lines found so far are saved about once a
-minute in `results/Wheel … .partial.txt`, and again if the build is stopped with
+minute in a `.partial.txt` file in `results` (`10,06,04,04.partial.txt`), and again if the build is stopped with
 Ctrl+C. Running the same command again continues from those lines (the first
 line after continuing takes longer, because the scores have to be worked out
 again). The file is removed when the wheel is finished. With full search the

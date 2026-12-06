@@ -2,14 +2,17 @@
 
     python -m covermaster RANGE LINE_LENGTH PICKED GUARANTEE [--symmetric] [--optimise]
 
-The wheel is written to ``results/Wheel RANGE LINE_LENGTH PICKED GUARANTEE.txt``
-in the layout the earlier Unimatrix Zero generator used: a header, one
+The wheel is written to ``results/RANGE,LINE_LENGTH,GUARANTEE,PICKED=LINES.txt``
+(two digits each, as in ``20,10,09,10=3080.txt`` for 20 10 10 9), so a smaller wheel found
+later is saved beside the one before it, and the smallest saved is the one
+later commands work on.  A ``Wheel RANGE LINE_LENGTH PICKED GUARANTEE.txt`` of
+earlier versions is still read.  The file is in the layout the earlier Unimatrix Zero generator used: a header, one
 numbered line per wheel line with the cover reached so far, and a footer.
 A coverage report (see report.py) is added below it; ``--report`` adds or
 refreshes that report on a wheel that was saved earlier.
 
 While a wheel is being built its lines are saved every so often in a
-``.partial.txt`` file next to where the wheel will go.  If the build is
+``RANGE,LINE_LENGTH,GUARANTEE,PICKED.partial.txt`` file in the same directory.  If the build is
 stopped, running the same command again continues from that file.
 """
 
@@ -26,7 +29,7 @@ from .cover import CoverError, Ticket, parse_cover_text
 from .engine import CoverageEngine, EngineError, validate_parameters
 from .anneal import FAILURES_ALLOWED, shrink
 from .generator import GenerateOptions, generate
-from .symmetric import SEED, STAGE_SECONDS, has_complement, polish_wheel, symmetric_build
+from .symmetric import SEED, STAGE_SECONDS, has_complement, polish_wheel, symmetric_build, symmetric_core
 from .report import REPORT_MARKER, attach_report, build_report, format_report, read_result, shown_percent
 
 RESULTS_DIRECTORY = "results"
@@ -41,8 +44,37 @@ RUNS_HEADING = "Optimisation runs:"
 _RUN_ROW = re.compile(r"^  \d+: (.+)$", re.MULTILINE)
 
 
-def result_file_name(number_range: int, line_length: int, picked: int, guarantee: int) -> str:
+def _stem(number_range: int, line_length: int, picked: int, guarantee: int) -> str:
+    # Range, line length, guarantee, picked: the order the engine takes them in.
+    return f"{number_range:02d},{line_length:02d},{guarantee:02d},{picked:02d}"
+
+
+def result_file_name(
+    number_range: int, line_length: int, picked: int, guarantee: int, lines: int
+) -> str:
+    """The name a wheel of `lines` lines is saved under."""
+    return f"{_stem(number_range, line_length, picked, guarantee)}={lines}.txt"
+
+
+def earlier_file_name(number_range: int, line_length: int, picked: int, guarantee: int) -> str:
+    """The name earlier versions saved a wheel under."""
     return f"Wheel {number_range} {line_length} {picked} {guarantee}.txt"
+
+
+def saved_wheel_path(directory: str, wheel: tuple[int, int, int, int]) -> Optional[str]:
+    """The file of the smallest wheel saved in directory for these numbers,
+    going by the line counts in the names; failing any, the file an earlier
+    version saved; None if there is neither."""
+    named = re.compile(re.escape(_stem(*wheel)) + r"=(\d+)\.txt$")
+    try:
+        counts = [(int(found.group(1)), name) for name in os.listdir(directory)
+                  if (found := named.match(name))]
+    except OSError:
+        return None
+    if counts:
+        return os.path.join(directory, min(counts)[1])
+    earlier = os.path.join(directory, earlier_file_name(*wheel))
+    return earlier if os.path.isfile(earlier) else None
 
 
 def format_duration(seconds: float) -> str:
@@ -132,6 +164,18 @@ def parse_duration(text: str) -> float:
     )
 
 
+def read_wheel(text: str) -> tuple[str, list[Ticket]]:
+    """A results file split into its text without any report, and its lines.
+    A file of nothing but lines of numbers is read too."""
+    wheel_text, tickets = read_result(text)
+    if not tickets:
+        try:
+            tickets = parse_cover_text(wheel_text)[0]
+        except CoverError:
+            tickets = []
+    return wheel_text, tickets
+
+
 def load_saved_wheel(
     path: str, number_range: int, line_length: int
 ) -> tuple[list[Ticket], float, list[str], str]:
@@ -140,7 +184,7 @@ def load_saved_wheel(
     Raises CoverError if it does not hold a wheel of this shape."""
     with open(path) as file:
         text = file.read()
-    wheel_text, tickets = read_result(text)
+    wheel_text, tickets = read_wheel(text)
     if not tickets or any(
         len(set(ticket)) != line_length or ticket[-1] >= number_range for ticket in tickets
     ):
@@ -151,9 +195,14 @@ def load_saved_wheel(
     return tickets, parse_duration(taken.group(1)) if taken else 0.0, runs, report
 
 
-def checkpoint_path(results_path: str) -> str:
-    """Where the lines of an unfinished build of results_path are kept."""
-    return os.path.splitext(results_path)[0] + ".partial.txt"
+def checkpoint_path(directory: str, wheel: tuple[int, int, int, int]) -> str:
+    """Where the lines of an unfinished build of a wheel are kept."""
+    return os.path.join(directory, _stem(*wheel) + ".partial.txt")
+
+
+def earlier_checkpoint_path(directory: str, wheel: tuple[int, int, int, int]) -> str:
+    """Where an earlier version kept them."""
+    return os.path.join(directory, os.path.splitext(earlier_file_name(*wheel))[0] + ".partial.txt")
 
 
 def save_checkpoint(path: str, tickets: Sequence[Ticket], seconds: float) -> None:
@@ -265,7 +314,7 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--overwrite", action="store_true",
-        help="build the wheel again and replace the results file if it already exists"
+        help="build the wheel again even if one is already saved"
     )
     parser.add_argument(
         "--restart", action="store_true",
@@ -295,14 +344,14 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
     return options
 
 
-def _report_saved_wheel(path: str, wheel: tuple[int, int, int, int]) -> int:
+def _report_saved_wheel(path: Optional[str], directory: str, wheel: tuple[int, int, int, int]) -> int:
     """Add a coverage report to the results file at path; returns the exit code."""
-    if not os.path.isfile(path):
-        print(f"{path} does not exist; build the wheel first.")
+    if path is None:
+        print(f"No wheel for these numbers is saved in {directory}; build the wheel first.")
         return 1
     with open(path) as file:
         text = file.read()
-    _, tickets = read_result(text)
+    text, tickets = read_wheel(text)
     number_range, line_length = wheel[:2]
     if not tickets or any(
         len(set(ticket)) != line_length or ticket[-1] >= number_range for ticket in tickets
@@ -317,13 +366,20 @@ def _report_saved_wheel(path: str, wheel: tuple[int, int, int, int]) -> int:
     return 0
 
 
+def _remove(*paths: str) -> None:
+    for path in paths:
+        if os.path.isfile(path):
+            os.remove(path)
+
+
 def main(arguments: Optional[Sequence[str]] = None) -> int:
     options = _parse(arguments)
     wheel = (options.range, options.line_length, options.picked, options.guarantee)
-    path = os.path.join(options.results, result_file_name(*wheel))
+    # The smallest wheel saved for these numbers, if any (see saved_wheel_path).
+    path = saved_wheel_path(options.results, wheel)
     if options.report:
-        return _report_saved_wheel(path, wheel)
-    saved = os.path.isfile(path) and not options.overwrite
+        return _report_saved_wheel(path, options.results, wheel)
+    saved = path is not None and not options.overwrite
     parameters = (options.range, options.line_length, options.guarantee, options.picked)
     # A saved wheel can be polished only where the complement is a symmetry.
     polishing = saved and options.symmetric and has_complement(parameters)
@@ -333,7 +389,8 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         return 1
     tickets: list[Ticket] = []
     seconds_before = 0.0
-    partial = checkpoint_path(path)
+    partial = checkpoint_path(options.results, wheel)
+    earlier_partial = earlier_checkpoint_path(options.results, wheel)
     lines_saved = 0
     runs: list[str] = []
     saved_report = ""
@@ -348,14 +405,15 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         lines_saved = len(tickets)
         print(f"Starting from the {lines_saved} lines saved in {path}")
     # An unfinished build, or a smaller wheel from an optimise run that was cut short.
-    continued = os.path.isfile(partial) and not options.restart
+    unfinished = next((name for name in (partial, earlier_partial) if os.path.isfile(name)), None)
+    continued = unfinished is not None and not options.restart
     if continued:
         try:
-            tickets, seconds_before = load_checkpoint(partial, options.range, options.line_length)
+            tickets, seconds_before = load_checkpoint(unfinished, options.range, options.line_length)
         except (CoverError, OSError) as error:
-            print(f"Cannot continue from {partial}: {error}. Use --restart to start again.")
+            print(f"Cannot continue from {unfinished}: {error}. Use --restart to start again.")
             return 1
-        print(f"Continuing from {len(tickets)} lines saved earlier in {partial}")
+        print(f"Continuing from {len(tickets)} lines saved earlier in {unfinished}")
 
     progress = _Progress(tickets, partial, seconds_before)
     try:
@@ -369,9 +427,13 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                 tickets[:] = wheel
                 progress.save()
 
+            # The symmetric part of the wheel is frozen, as it is in a build.
+            core = symmetric_core(parameters, tickets)
+            if core:
+                print(f"Freezing the {len(core)} lines that are symmetric", flush=True)
             polish_wheel(
                 parameters, list(tickets), options.symmetric_seconds, found=polished,
-                note=lambda text: print(text, flush=True), seed=options.seed,
+                note=lambda text: print(text, flush=True), seed=options.seed, frozen=core,
             )
             runs.append(
                 f"{lines_before} to {len(tickets)} lines in "
@@ -452,8 +514,7 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         tickets = load_saved_wheel(path, options.range, options.line_length)[0]
         with open(path, "w") as file:
             file.write(format_result(*wheel, tickets, seconds, runs) + saved_report)
-        if os.path.isfile(partial):
-            os.remove(partial)
+        _remove(partial, earlier_partial)
         print(f"No smaller wheel found; the run is noted in {path}.")
         return 0
 
@@ -462,11 +523,12 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         report = build_report(*wheel, tickets)
         text = attach_report(text, report)
         print(format_report(report))
+    # Saved under its line count, so a wheel saved before stays beside it.
+    path = os.path.join(options.results, result_file_name(*wheel, len(tickets)))
     os.makedirs(options.results, exist_ok=True)
     with open(path, "w") as file:
         file.write(text)
-    if os.path.isfile(partial):
-        os.remove(partial)
+    _remove(partial, earlier_partial)
     print(f"Total lines: {len(tickets)}")
     print(f"Written to file {path}")
     return 0
