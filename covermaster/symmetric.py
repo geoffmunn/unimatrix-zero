@@ -36,6 +36,7 @@ wheel every time.
 from __future__ import annotations
 
 import copy
+import itertools
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -61,6 +62,37 @@ RELAX_HEAT = (0.22, 0.045)
 # and how many sweeps a trial and a stage are divided into.
 TRIAL_SHARE = 0.1
 SWEEPS_PER_TRIAL = 3
+# The layout that is kept is then built again from nothing, this many times
+# by every worker, each time for as long as a trial.  The workers anneal at
+# temperatures from BUILD_HEAT down to this share of it, because how hot is
+# best depends on the wheel: 20/10/10/9 is built at BUILD_HEAT, and
+# 20/10/10/8 in blocks of four comes out anywhere from 232 to 350 lines there
+# but at 232 time after time at a fifth of it.
+BUILD_RESTARTS = 3
+BUILD_COOLEST = 0.1
+# It is also built from only its smaller orbits of lines: once from those
+# below the largest size, once from those below the next, and so on, this
+# many times.  The lines of a small orbit have a symmetry of their own, and
+# some wheels are made of nothing else: 20/10/10/8 with the blocks turned and
+# stepped is 212 lines, all in orbits of 40 or fewer, which is found every
+# time when the orbits of 80 and 160 are left out and hardly ever otherwise.
+SMALLER_BUILDS = 2
+# Building in blocks (see block_build): the lines that are not fixed are
+# found by holding their number and swapping one for another until
+# everything is covered.  The temperature, in uncovered combinations, cools
+# between these over SWAP_STRETCHES stretches of the changes that
+# SWAP_WORK_PER_SECOND makes of the seconds per stage.  Each worker starts
+# from lines picked at random, as many as a share of what covering greedily
+# takes, the shares spread between SWAP_START.  20/10/10/8 takes 175 lines
+# greedily; started from 118 to 126 it is covered, about a fifth of the way
+# through the cooling, by a set that has all it needs in 116 of its lines.
+SWAP_HEAT = (1.8, 0.3)
+SWAP_STRETCHES = 100
+SWAP_WORK_PER_SECOND = 22_000_000.0
+SWAP_LEAST_WORK = 200.0
+SWAP_START = (0.67, 0.73)
+# Most (combination, line to choose from) pairs it will tabulate.
+SWAP_LIMIT = 200_000_000
 SWEEPS_PER_STAGE = 5
 # Polishing: the temperatures the workers are spread over, as shares of the
 # largest orbit of combinations; the most workers (one to a processor core);
@@ -147,6 +179,10 @@ class Layout:
 
     name: str
     generators: tuple[Permutation, ...]
+    # Tried in a thread of its own, with random numbers of its own.  For the
+    # layouts added since wheels were first built with a seed, so that what
+    # the other layouts give for a seed has not changed.
+    apart: bool = False
 
 
 def _moved(pool: int, block: Sequence[int], step: Callable[[int], int]) -> Permutation:
@@ -228,6 +264,41 @@ def layouts(pool: int) -> Iterator[Layout]:
         yield Layout(
             name(_counted(count, "one ring", "rings") + f" of {length}", count * length),
             tuple(_moved(pool, block, lambda i: (i + 1) % length) for block in blocks),
+        )
+    # Blocks of four that may also change places with each other, in any
+    # order: every block moves on one, and the first two change places.  A
+    # wheel in which only so many numbers have to be right is built from
+    # blocks like this, most of its lines taking two numbers of every block.
+    count = pool // 4
+    if count >= 3:
+        blocks = [list(range(at * 4, at * 4 + 4)) for at in range(count)]
+        fours = name(f"{count} blocks of 4 in any order", count * 4)
+        turn = tuple(
+            (number + 4) % (count * 4) if number < count * 4 else number for number in range(pool)
+        )
+        first_two = tuple(
+            number + 4 if number < 4 else number - 4 if number < 8 else number
+            for number in range(pool)
+        )
+        pairs = tuple(_moved_together(pool, blocks, lambda i, bit=bit: i ^ bit) for bit in (1, 2))
+        yield Layout(fours, (turn, first_two), apart=True)
+        yield Layout(
+            f"{fours}: pairs swapped in all at once",
+            (turn, pairs[0], first_two, pairs[1]), apart=True,
+        )
+    # Five blocks or more, changing places in fewer ways: every block moves
+    # on one, or the block at each place goes to twice that place (or three
+    # times it, when twice does not put them in a new order).
+    by = next((by for by in (2, 3) if count % by), 0) if count >= 5 else 0
+    if by:
+        stepped = tuple(
+            (number // 4 * by % count) * 4 + number % 4 if number < count * 4 else number
+            for number in range(pool)
+        )
+        yield Layout(
+            name(f"{count} blocks of 4 turned and stepped", count * 4)
+            + ": pairs swapped in all at once",
+            (turn, pairs[0], stepped, pairs[1]), apart=True,
         )
 
 
@@ -497,6 +568,15 @@ def _seed(value):
 NO_WHEEL = np.iinfo(np.int64).max
 
 
+@_compiled
+def _random_numbers(count):
+    """The next `count` random numbers of this thread (for the tests)."""
+    values = np.empty(count)
+    for at in range(count):
+        values[at] = np.random.random()
+    return values
+
+
 class OrbitSearch:
     """Annealing over the orbits of lines under one symmetry."""
 
@@ -553,6 +633,15 @@ class OrbitSearch:
             self._free = np.flatnonzero(useful & ~self._frozen).astype(np.int64)
         else:
             self._free = np.arange(orbits, dtype=np.int64)
+        self._left = self._frozen                    # orbits the moves leave as they are
+        self._largest = float(self.line_size.max())
+
+    def keep_to(self, size: int) -> None:
+        """Until it next starts from nothing, build only from orbits of at
+        most this many lines."""
+        self._left = self._frozen | (self.line_size > size)
+        self._free = self._free[self.line_size[self._free] <= size]
+        self._largest = float(size)
 
     def freeze(self, tickets: Sequence[Ticket]) -> None:
         """Hold the orbits of these lines in the wheel for good and start
@@ -613,7 +702,7 @@ class OrbitSearch:
         _moves(
             self.taken, self.covering, self.line_size, self.draw_size, self.starts, self.flat,
             self.back_starts, self.back_flat, self.chosen, self.where, self.state,
-            self.open_list, self.open_where, self._free, self._frozen, hot, cold, moves, PENALTY,
+            self.open_list, self.open_where, self._free, self._left, hot, cold, moves, PENALTY,
             self.best_taken, self.best,
         )
 
@@ -658,8 +747,7 @@ class OrbitSearch:
         in `sweeps` sweeps that each cool from hot to cold.  Every second
         sweep starts again from the best wheel so far.  improved() is called
         after a sweep that found a smaller wheel."""
-        largest = float(self.line_size.max())
-        hot, cold = heat[0] * largest, heat[1] * largest
+        hot, cold = heat[0] * self._largest, heat[1] * self._largest
         slices = max(1, round(seconds / sweeps / SLICE_SECONDS))
         moves = max(1, self._moves_in(seconds, ANNEAL_WORK_PER_SECOND) // (sweeps * slices))
         reported = self.best_lines
@@ -728,6 +816,223 @@ class OrbitSearch:
         return sorted(tuple(int(number) for number in row) for row in self.lines.rows[ranks])
 
 
+# ---------------------------------------------------------- building in blocks
+
+# How many numbers each sixteen-bit pattern has.
+_ONES = np.array([bin(pattern).count("1") for pattern in range(1 << 16)], dtype=np.uint8)
+
+
+def _mask(numbers) -> int:
+    return sum(1 << number for number in numbers)
+
+
+def _shared(masks: np.ndarray, mask: int) -> np.ndarray:
+    """How many numbers each of the masks has in common with the mask."""
+    both = masks & np.int64(mask)
+    return _ONES[both & 0xFFFF] + _ONES[(both >> 16) & 0xFFFF] + _ONES[(both >> 32) & 0xFFFF]
+
+
+def block_lines(count: int) -> tuple[list[Ticket], list[Ticket]]:
+    """The lines of a wheel built in `count` blocks of four (an odd number
+    of them), each block two pairs: block b is the numbers 4b to 4b + 3 and
+    its pairs are the first two and the last two.  A line is half of the
+    numbers.  Returns the lines that are always there, and the lines the
+    rest are chosen from.
+
+    Always there: every line made of whole blocks and one pair of another
+    block; and every line made of one pair from each block in which an even
+    number of them are second pairs.  To choose from: the lines with one
+    number of each pair of every block."""
+    blocks = range(count)
+    fixed: list[Ticket] = []
+    for half in blocks:
+        others = [block for block in blocks if block != half]
+        for whole in itertools.combinations(others, count // 2):
+            for pair in (0, 2):
+                fixed.append(tuple(sorted(
+                    [4 * block + place for block in whole for place in range(4)]
+                    + [4 * half + pair, 4 * half + pair + 1]
+                )))
+    for second in itertools.product((0, 1), repeat=count):
+        if sum(second) % 2 == 0:
+            fixed.append(tuple(
+                4 * block + 2 * second[block] + place for block in blocks for place in (0, 1)
+            ))
+    choose = [
+        tuple(number for block in blocks
+              for number in (4 * block + picks[block] // 2, 4 * block + 2 + picks[block] % 2))
+        for picks in itertools.product(range(4), repeat=count)
+    ]
+    return fixed, choose
+
+
+@_compiled
+def _swap_moves(starts, flat, taken, chosen, covering, state, temperature, moves):
+    """Swap a line that is in for one that is not, `moves` times or until
+    nothing is uncovered.  state: [lines in, combinations uncovered]."""
+    lines = taken.size
+    for _ in range(moves):
+        if state[1] == 0:
+            return
+        at = np.random.randint(state[0])
+        out = chosen[at]
+        into = np.random.randint(lines)
+        if taken[into]:
+            continue
+        delta = 0
+        for place in range(starts[out], starts[out + 1]):
+            covering[flat[place]] -= 1
+            if covering[flat[place]] == 0:
+                delta += 1
+        for place in range(starts[into], starts[into + 1]):
+            if covering[flat[place]] == 0:
+                delta -= 1
+        if delta <= 0 or np.random.random() < np.exp(-delta / temperature):
+            for place in range(starts[into], starts[into + 1]):
+                covering[flat[place]] += 1
+            taken[out] = False
+            taken[into] = True
+            chosen[at] = into
+            state[1] += delta
+        else:
+            for place in range(starts[out], starts[out + 1]):
+                covering[flat[place]] += 1
+
+
+def _fewest_by_swapping(
+    covers: np.ndarray, seconds: float, seed: int, cancel: CancelCheck
+) -> Optional[np.ndarray]:
+    """The fewest of the lines (columns of `covers`) found to cover every
+    combination (row), as a mask over the lines; at worst, the lines that
+    covering greedily takes.  None if cancelled.  Each worker holds a number of lines and swaps them while the
+    temperature falls; when everything is covered it takes out the lines
+    that are not needed and one more, and goes on.  Seeded, with the work
+    counted, so the same seed gives the same lines."""
+    rows, lines = covers.shape
+    hits = [np.flatnonzero(covers[:, line]) for line in range(lines)]
+    starts = np.concatenate([[0], np.cumsum([hit.size for hit in hits])]).astype(np.int64)
+    flat = np.concatenate(hits).astype(np.int64)
+    # What covering greedily takes: always the line that covers most of what is left.
+    left = np.ones(rows, dtype=np.bool_)
+    greedy = np.zeros(lines, dtype=np.bool_)
+    while left.any():
+        most = int(covers[left].sum(axis=0).argmax())
+        left &= ~covers[:, most]
+        greedy[most] = True
+    # A change costs what a line covers, and never next to nothing.
+    moves = max(1, int(seconds * SWAP_WORK_PER_SECOND / max(SWAP_LEAST_WORK, flat.size / lines)))
+    count = polish_workers()
+
+    def job(at: int) -> Optional[np.ndarray]:
+        share = SWAP_START[0] + (SWAP_START[1] - SWAP_START[0]) * at / max(1, count - 1)
+        size = min(lines, max(1, round(int(greedy.sum()) * share)))
+        taken = np.zeros(lines, dtype=np.bool_)
+        taken[np.random.default_rng([seed, at]).choice(lines, size, replace=False)] = True
+        covering = np.zeros(rows, dtype=np.int32)
+        for line in np.flatnonzero(taken):
+            covering[hits[line]] += 1
+        _seed((seed * 1_000_003 + 31_337 * (at + 1)) % 2**31)
+        best: Optional[np.ndarray] = None
+
+        def take_out(line: int) -> None:
+            taken[line] = False
+            covering[hits[line]] -= 1
+
+        def settle() -> None:
+            """Everything is covered: drop the lines not needed, note the
+            wheel, and take out the line that leaves least uncovered."""
+            nonlocal best
+            while True:
+                inside = np.flatnonzero(taken)
+                alone = np.array([(covering[hits[line]] == 1).sum() for line in inside])
+                if alone.min() > 0:
+                    break
+                take_out(int(inside[alone.argmin()]))
+            if best is None or inside.size < best.sum():
+                best = taken.copy()
+            if inside.size > 1:
+                take_out(int(inside[alone.argmin()]))
+
+        for stretch in range(SWAP_STRETCHES):
+            if cancel():
+                break
+            if not (covering == 0).any():
+                settle()
+            state = np.array([taken.sum(), (covering == 0).sum()], dtype=np.int64)
+            heat = SWAP_HEAT[0] * (SWAP_HEAT[1] / SWAP_HEAT[0]) ** (stretch / max(1, SWAP_STRETCHES - 1))
+            _swap_moves(starts, flat, taken, np.flatnonzero(taken), covering, state, heat, moves)
+        if not (covering == 0).any():
+            settle()
+        return best
+
+    with ThreadPoolExecutor(count) as threads:
+        jobs = [threads.submit(job, at) for at in range(count)]
+        while wait(jobs, timeout=0.5).not_done:
+            pass                         # in short waits, so that Ctrl+C is noticed
+        found = [taken for taken in (done.result() for done in jobs) if taken is not None]
+    if cancel():
+        return None
+    return min(found + [greedy], key=lambda taken: int(taken.sum()))
+
+
+def block_build(
+    parameters: tuple[int, int, int, int],
+    seconds: float = STAGE_SECONDS,
+    seed: int = SEED,
+    cancel: CancelCheck = _never_cancel,
+    note: Optional[Callable[[str], None]] = None,
+) -> Optional[list[Ticket]]:
+    """A wheel built in blocks of four, or None if this wheel cannot be:
+    for an odd number of blocks with nothing left over, a line and what is
+    picked both being half of the numbers.
+
+    Part of such a wheel is always the same (see block_lines) and the rest
+    is chosen from far fewer lines than there are, which is a search small
+    enough to be made without any symmetry.  It is how the smallest known
+    wheel for 20/10/10/8, of 192 lines, is made up, and this builds one of
+    192 as well.  None too if the lines to choose from cannot cover what
+    is left, as when nearly every number has to be right, or if it was
+    cancelled before anything was covered."""
+    pool, pick, guarantee, picked = parameters
+    count = pool // 4
+    if pool % 4 or count % 2 == 0 or count < 3 or pick * 2 != pool or picked != pick:
+        return None
+    if comb(pool, picked) > SUBSET_LIMIT:
+        return None
+    say = note or (lambda text: None)
+    fixed, choose = block_lines(count)
+    draws = np.fromiter(
+        (_mask(draw) for draw in itertools.combinations(range(pool), picked)),
+        dtype=np.int64, count=comb(pool, picked),
+    )
+    covered = np.zeros(draws.size, dtype=np.bool_)
+    for line in fixed:
+        covered |= _shared(draws, _mask(line)) >= guarantee
+    left = draws[~covered]
+    if left.size == 0:
+        return sorted(fixed)
+    if left.size * len(choose) > SWAP_LIMIT:
+        return None
+    covers = np.empty((left.size, len(choose)), dtype=np.bool_)
+    for at, line in enumerate(choose):
+        covers[:, at] = _shared(left, _mask(line)) >= guarantee
+    if not covers.any(axis=1).all():
+        return None
+    # Combinations covered by the same lines count once.
+    packed = np.unique(np.packbits(covers, axis=1), axis=0)
+    covers = np.unpackbits(packed, axis=1, count=len(choose)).astype(np.bool_)
+    say(
+        f"{count} blocks of 4 as two pairs each: {len(fixed)} lines are fixed, "
+        f"the rest are chosen from {len(choose)}"
+    )
+    taken = _fewest_by_swapping(covers, seconds, seed, cancel)
+    if taken is None:
+        return None
+    wheel = sorted(fixed + [choose[line] for line in np.flatnonzero(taken)])
+    say(f"{count} blocks of 4 as two pairs each: {len(wheel)} lines")
+    return wheel
+
+
 def symmetric_build(
     parameters: tuple[int, int, int, int],
     seconds: float = STAGE_SECONDS,
@@ -735,6 +1040,44 @@ def symmetric_build(
     cancel: CancelCheck = _never_cancel,
     found: Optional[Callable[[list[Ticket]], None]] = None,
     note: Optional[Callable[[str], None]] = None,
+) -> list[Ticket]:
+    """Build a complete wheel by way of a symmetric one, and where it can
+    be, in blocks as well (see block_build); the smaller wheel is returned,
+    the symmetric one if they are the same size.
+
+    The same seed gives the same wheel every time, however long the machine
+    takes over it (unless it is cancelled part of the way).  found(wheel) is
+    called with every smaller complete wheel and note(text) with what is
+    being done.  Raises EngineError if the wheel is too large for this.
+    """
+    say = note or (lambda text: None)
+    built = block_build(parameters, seconds, seed, cancel, note)
+    if built is not None and found:
+        found(list(built))
+
+    def smaller(wheel: list[Ticket]) -> None:
+        if found and (built is None or len(wheel) < len(built)):
+            found(wheel)
+
+    try:
+        wheel = _layout_build(parameters, seconds, seed, cancel, smaller, note)
+    except EngineError:
+        if built is None:
+            raise
+        return built
+    if built is not None and len(built) < len(wheel):
+        say(f"Keeping the wheel built in blocks: {len(built)} lines, against {len(wheel)}")
+        return built
+    return wheel
+
+
+def _layout_build(
+    parameters: tuple[int, int, int, int],
+    seconds: float,
+    seed: int,
+    cancel: CancelCheck,
+    found: Optional[Callable[[list[Ticket]], None]],
+    note: Optional[Callable[[str], None]],
 ) -> list[Ticket]:
     """Build a complete wheel by way of a symmetric one.
 
@@ -765,14 +1108,19 @@ def symmetric_build(
 
     best: Optional[tuple[OrbitSearch, Layout]] = None
     trial = seconds * TRIAL_SHARE
-    for layout in layouts(pool):
+    for place, layout in enumerate(layouts(pool)):
         if best is not None and cancel():
             break
         try:
             search = OrbitSearch(parameters, layout.generators, complement)
         except EngineError:
             continue
-        search.run(trial, BUILD_HEAT, SWEEPS_PER_TRIAL, cancel)
+        if layout.apart:
+            _apart(
+                lambda: _tried(search, trial, cancel), seed * 1_000_003 + 104_729 * (place + 1)
+            )
+        else:
+            search.run(trial, BUILD_HEAT, SWEEPS_PER_TRIAL, cancel)
         say(f"{layout.name}: {search.best_lines} lines")
         if best is None or search.best_lines < best[0].best_lines:
             best = (search, layout)
@@ -781,14 +1129,28 @@ def symmetric_build(
     search, layout = best
     keep(search)
     say(f"Keeping {layout.name}")
-    search.run(seconds, BUILD_HEAT, SWEEPS_PER_STAGE, cancel, lambda: keep(search))
+    if layout.apart:
+        _apart(
+            lambda: search.run(seconds, BUILD_HEAT, SWEEPS_PER_STAGE, cancel, lambda: keep(search)),
+            seed * 1_000_003 + 15_485_863,
+        )
+    else:
+        search.run(seconds, BUILD_HEAT, SWEEPS_PER_STAGE, cancel, lambda: keep(search))
     keep(search)
+    # Built again from nothing, hotter and cooler (see BUILD_RESTARTS).
+    again = _built_again(search, trial, seed, cancel)
+    if again is not None and len(again) < len(wheel):
+        wheel = again
+        if found:
+            found(list(wheel))
+        say(f"{len(wheel)} lines when built again at other temperatures")
 
     if complement:
         try:
             return _relaxed_in_pairs(parameters, layout, wheel, seconds, seed, cancel, found, say)
         except EngineError:
-            return wheel                     # too large for that: the wheel stays as it is
+            say("Too large to relax in complement pairs; the wheel stays as it is")
+            return wheel
 
     generators = layout.generators
     while len(generators) > 1 and not cancel():
@@ -802,6 +1164,82 @@ def symmetric_build(
         search.run(seconds, RELAX_HEAT, SWEEPS_PER_STAGE, cancel, lambda: keep(search))
         keep(search)
     return wheel
+
+
+def _apart(work: Callable[[], None], seed: int) -> None:
+    """Do the work in a thread of its own, seeded: the random numbers of a
+    thread are its own, so those of this one are left as they were."""
+    def seeded() -> None:
+        _seed(seed % 2**31)
+        work()
+    with ThreadPoolExecutor(1) as threads:
+        job = threads.submit(seeded)
+        while wait([job], timeout=0.5).not_done:
+            pass                         # in short waits, so that Ctrl+C is noticed
+        job.result()
+
+
+def _smaller_sizes(search: OrbitSearch) -> list[int]:
+    """The sizes to keep to when building from the smaller orbits only (see
+    SMALLER_BUILDS): the largest sizes of orbit below the largest of all."""
+    return sorted({int(size) for size in search.line_size}, reverse=True)[1:SMALLER_BUILDS + 1]
+
+
+def _tried(search: OrbitSearch, seconds: float, cancel: CancelCheck) -> None:
+    """Try a layout: build from nothing, then from the smaller orbits only,
+    and leave the search on the smallest wheel of them."""
+    search.run(seconds, BUILD_HEAT, SWEEPS_PER_TRIAL, cancel)
+    best = search.best_taken.copy(), search.best.copy()
+    for size in _smaller_sizes(search):
+        if cancel():
+            break
+        search._empty()
+        search.keep_to(size)
+        search.run(seconds, BUILD_HEAT, SWEEPS_PER_TRIAL, cancel)
+        if search.best[0] < best[1][0]:
+            best = search.best_taken.copy(), search.best.copy()
+    search._empty()
+    search.best_taken, search.best = best
+    search.back_to_best()
+
+
+def _built_again(
+    search: OrbitSearch, seconds: float, seed: int, cancel: CancelCheck
+) -> Optional[list[Ticket]]:
+    """The smallest wheel from building under the search's symmetry again,
+    BUILD_RESTARTS times by each of several workers, from nothing and for
+    `seconds` each time, and then from its smaller orbits only (see
+    SMALLER_BUILDS); None if none was built.  The workers anneal at
+    temperatures spread from BUILD_HEAT down to BUILD_COOLEST of it.  Seeded,
+    and the first of the smallest is taken, so the same seed gives the same
+    wheel."""
+    count = polish_workers()
+    searches = [search.twin() for _ in range(count)]
+    sizes = [0] * BUILD_RESTARTS + _smaller_sizes(search)          # 0: every orbit
+
+    def job(at: int) -> Optional[list[Ticket]]:
+        mine = searches[at]
+        share = BUILD_COOLEST ** (at / max(1, count - 1))
+        heat = (BUILD_HEAT[0] * share, BUILD_HEAT[1] * share)
+        smallest: Optional[list[Ticket]] = None
+        for again, size in enumerate(sizes):
+            if cancel():
+                break
+            _seed((seed * 1_000_003 + 7_919 * (again + 1) + at) % 2**31)
+            mine._empty()
+            if size:
+                mine.keep_to(size)
+            mine.run(seconds, heat, SWEEPS_PER_TRIAL, cancel)
+            if mine.best_lines < (NO_WHEEL if smallest is None else len(smallest)):
+                smallest = mine.wheel()
+        return smallest
+
+    with ThreadPoolExecutor(count) as threads:
+        jobs = [threads.submit(job, at) for at in range(count)]
+        while wait(jobs, timeout=0.5).not_done:
+            pass                         # in short waits, so that Ctrl+C is noticed
+        wheels = [wheel for wheel in (done.result() for done in jobs) if wheel]
+    return min(wheels, key=len) if wheels else None
 
 
 def polish_workers() -> int:
@@ -999,14 +1437,23 @@ def _relaxed_in_pairs(
         else:
             options = [generators[:1], generators[1:]]
         say(f"{len(rounds.best)} lines; relaxing the symmetry")
-        generators = stage(options, first_stage)
+        try:
+            generators = stage(options, first_stage)
+        except EngineError:
+            say("Too large to relax any further")
+            break
         first_stage = False
     if cancel():
         return rounds.best
-    return polish_wheel(
-        parameters, rounds.best, seconds, cancel, found, say,
-        seed=seed + rounds.turn, frozen=frozen,
-    )
+    try:
+        return polish_wheel(
+            parameters, rounds.best, seconds, cancel, found, say,
+            seed=seed + rounds.turn, frozen=frozen,
+        )
+    except EngineError:
+        # What relaxing found is kept.
+        say("Too large to polish in complement pairs; the wheel stays as it is")
+        return rounds.best
 
 
 def symmetric_core(parameters: tuple[int, int, int, int], wheel: Sequence[Ticket]) -> list[Ticket]:

@@ -876,6 +876,190 @@ def test_symmetric_layouts_rearrange_the_numbers(pool):
         assert all(sorted(generator) == list(range(pool)) for generator in layout.generators)
 
 
+def test_blocks_in_any_order_can_be_put_in_every_order():
+    apart = [layout for layout in layouts(14) if layout.apart]
+    assert [layout.name for layout in apart] == [
+        "3 blocks of 4 in any order, 2 numbers left over",
+        "3 blocks of 4 in any order, 2 numbers left over: pairs swapped in all at once",
+    ]
+    # Layouts that were there before come first, and none of them is tried apart.
+    names = [layout.name for layout in layouts(14)]
+    assert names[-2:] == [layout.name for layout in apart]
+    reached = {tuple(range(14))}
+    frontier = list(reached)
+    while frontier:
+        new = [tuple(generator[n] for n in order) for order in frontier
+               for generator in apart[0].generators]
+        frontier = [order for order in set(new) if order not in reached]
+        reached.update(frontier)
+    # The three blocks in all six orders, the numbers within a block staying in step.
+    assert len(reached) == 6
+    assert all(order[12:] == (12, 13) for order in reached)
+    assert {tuple(n // 4 for n in order[:12:4]) for order in reached} == set(itertools.permutations(range(3)))
+    assert all(order[at + step] == order[at] + step for order in reached
+               for at in (0, 4, 8) for step in range(4))
+    assert not list(layout for layout in layouts(11) if layout.apart)      # two blocks only
+
+
+def test_blocks_turned_and_stepped_change_places_in_twenty_ways():
+    names = [layout.name for layout in layouts(20)]
+    assert names[-1] == "5 blocks of 4 turned and stepped: pairs swapped in all at once"
+    assert not any("stepped" in layout.name for layout in layouts(16))      # four blocks only
+    layout = list(layouts(20))[-1]
+    assert layout.apart
+    reached = {tuple(range(20))}
+    frontier = list(reached)
+    while frontier:
+        new = [tuple(generator[n] for n in order) for order in frontier
+               for generator in layout.generators]
+        frontier = [order for order in set(new) if order not in reached]
+        reached.update(frontier)
+    # Twenty orders of the blocks, each with the four ways of swapping the pairs.
+    assert len(reached) == 80
+    assert len({tuple(n // 4 for n in order[::4]) for order in reached}) == 20
+    # Seven blocks go to twice their place, eight to three times it (twice would
+    # land two together), and six to neither.
+    for pool, expected in ((28, 2), (32, 3)):
+        stepped = list(layouts(pool))[-1]
+        assert "turned and stepped" in stepped.name
+        assert sorted(stepped.generators[2]) == list(range(pool))
+        assert stepped.generators[2][4] == expected * 4
+    assert not any("stepped" in layout.name for layout in layouts(24))
+
+
+def test_a_search_kept_to_smaller_orbits_builds_from_those_alone():
+    parameters = (12, 6, 5, 6)
+    search = OrbitSearch(parameters, next(layouts(12)).generators, True)
+    sizes = symmetric_module._smaller_sizes(search)
+    assert sizes and max(sizes) < search.line_size.max()
+    assert len(sizes) <= symmetric_module.SMALLER_BUILDS
+    symmetric_module._seed(5)
+    search.keep_to(sizes[0])
+    search._try(1.0, 0.1, 2_000)
+    assert search.taken.any() and search.line_size[search.taken].max() <= sizes[0]
+    # Starting from nothing lets every orbit in again.
+    search._empty()
+    assert search._free.size == search.line_size.size
+
+
+def test_trying_a_layout_leaves_the_search_on_its_smallest_wheel():
+    parameters = (12, 6, 5, 6)
+    search = OrbitSearch(parameters, next(layouts(12)).generators, True)
+    symmetric_module._seed(5)
+    symmetric_module._tried(search, 0.2, lambda: False)
+    wheel = search.wheel()
+    assert len(wheel) == search.best_lines == search.lines_now
+    assert count_uncovered(*parameters, wheel) == 0
+    assert search._free.size == search.line_size.size
+
+
+def test_lines_of_a_wheel_built_in_blocks():
+    fixed, choose = symmetric_module.block_lines(5)
+    # Two whole blocks and a pair of a third: 5 x 6 x 2.  A pair of every block, evenly: 16.
+    assert len(fixed) == len(set(fixed)) == 60 + 16
+    assert len(choose) == len(set(choose)) == 4 ** 5
+    assert all(len(set(line)) == 10 and list(line) == sorted(line) for line in fixed + choose)
+    in_blocks = [[sum(1 for number in line if number // 4 == block) for block in range(5)]
+                 for line in fixed]
+    assert sum(1 for counts in in_blocks if sorted(counts) == [0, 0, 2, 4, 4]) == 60
+    assert (0, 1, 2, 3, 4, 5, 6, 7, 10, 11) in fixed and (0, 1, 2, 3, 4, 5, 6, 7, 9, 10) not in fixed
+    pairs = [line for line in fixed if all(number ^ 1 in line for number in line)
+             and all(sum(1 for number in line if number // 4 == block) == 2 for block in range(5))]
+    assert len(pairs) == 16
+    assert all(sum(1 for number in line if number % 4 == 2) % 2 == 0 for line in pairs)
+    # To choose from: one number of each pair of every block.
+    assert all(sum(1 for number in line if number // 2 == pair) == 1
+               for line in choose for pair in range(10))
+    fixed, choose = symmetric_module.block_lines(3)
+    assert (len(fixed), len(choose)) == (3 * 2 * 2 + 4, 64)
+
+
+def test_block_build_is_seeded_and_complete_and_only_for_wheels_that_suit():
+    parameters = (12, 6, 4, 6)
+    notes: list[str] = []
+    wheel = symmetric_module.block_build(parameters, 0.2, 3, note=notes.append)
+    assert wheel and len(set(wheel)) == len(wheel) and count_uncovered(*parameters, wheel) == 0
+    assert wheel == symmetric_module.block_build(parameters, 0.2, 3)
+    fixed, choose = symmetric_module.block_lines(3)
+    assert set(fixed) <= set(wheel) <= set(fixed) | set(choose)
+    assert notes[0] == "3 blocks of 4 as two pairs each: 16 lines are fixed, the rest are chosen from 64"
+    assert notes[-1] == f"3 blocks of 4 as two pairs each: {len(wheel)} lines"
+    assert symmetric_module.block_build(parameters, 0.2, 3, cancel=lambda: True) is None
+    # Nearly every number right: the lines to choose from cannot cover what is left.
+    assert symmetric_module.block_build((12, 6, 5, 6), 0.2) is None
+    # An even number of blocks, numbers left over, a line that is not half, another number picked.
+    for unsuitable in ((16, 8, 6, 8), (14, 7, 5, 7), (12, 5, 4, 6), (12, 6, 4, 5)):
+        assert symmetric_module.block_build(unsuitable, 0.2) is None
+
+
+def test_symmetric_build_keeps_the_smaller_of_the_two_builds(monkeypatch):
+    small = [(0, 1, 2, 3, 4, 5)]
+    large = [(0, 1, 2, 3, 4, 5), (6, 7, 8, 9, 10, 11)]
+    larger = large + [(0, 1, 2, 6, 7, 8)]
+
+    def layouts_give(wheels):
+        def build(parameters, seconds, seed, cancel, found, note):
+            for wheel in wheels:
+                found(list(wheel))
+            return list(wheels[-1])
+        monkeypatch.setattr(symmetric_module, "_layout_build", build)
+
+    def blocks_give(wheel):
+        monkeypatch.setattr(symmetric_module, "block_build", lambda *args: wheel)
+
+    seen: list[int] = []
+    notes: list[str] = []
+    blocks_give(large)
+    layouts_give([larger, large])
+    # The same size: the symmetric wheel.  Nothing as large as the block wheel is passed on.
+    result = symmetric_build((12, 6, 4, 6), found=lambda wheel: seen.append(len(wheel)))
+    assert result == large and seen == [2]
+    layouts_give([larger])
+    assert symmetric_build((12, 6, 4, 6), note=notes.append) == large
+    assert notes == ["Keeping the wheel built in blocks: 2 lines, against 3"]
+    seen.clear()
+    layouts_give([larger, small])
+    assert symmetric_build((12, 6, 4, 6), found=lambda wheel: seen.append(len(wheel))) == small
+    assert seen == [2, 1]
+    blocks_give(None)
+    seen.clear()
+    assert symmetric_build((12, 6, 4, 6), found=lambda wheel: seen.append(len(wheel))) == small
+    assert seen == [3, 1]
+
+    def too_large(*args):
+        raise EngineError("too large")
+    monkeypatch.setattr(symmetric_module, "_layout_build", too_large)
+    with pytest.raises(EngineError):
+        symmetric_build((12, 6, 4, 6))
+    blocks_give(large)
+    assert symmetric_build((12, 6, 4, 6)) == large
+
+
+def test_building_again_is_seeded_and_gives_a_complete_wheel():
+    parameters = (12, 6, 5, 6)
+    search = OrbitSearch(parameters, next(layouts(12)).generators, True)
+    again = symmetric_module._built_again(search, 0.2, 3, lambda: False)
+    assert again and count_uncovered(*parameters, again) == 0
+    assert again == symmetric_module._built_again(search, 0.2, 3, lambda: False)
+    # The search it was given is left as it was.
+    assert search.best_lines == symmetric_module.NO_WHEEL
+    assert symmetric_module._built_again(search, 0.2, 3, lambda: True) is None
+
+
+def test_work_done_apart_leaves_the_random_numbers_of_this_thread_alone():
+    def draw():
+        return [float(value) for value in symmetric_module._random_numbers(3)]
+
+    symmetric_module._seed(11)
+    expected = draw() + draw()
+    symmetric_module._seed(11)
+    first = draw()
+    apart: list = []
+    symmetric_module._apart(lambda: apart.extend(draw()), 11)
+    assert first + draw() == expected
+    assert apart == first                              # seeded the same, in its own thread
+
+
 @pytest.mark.parametrize("pool,r,complement", [(9, 4, False), (8, 4, True), (10, 3, False)])
 def test_subset_orbits_match_brute_force(pool, r, complement):
     generators = next(layouts(pool)).generators
