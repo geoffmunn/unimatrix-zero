@@ -181,7 +181,7 @@ def get_best_line(covered_subsets_template: list, covered_subsets_length_templat
             coverage_count = len(differences)
 
             # If this is the current best result, then keep a copy of it
-            # NOTE: this can be either >= or >
+            # NOTE 1: this can be either >= or >
             if coverage_count > max_coverage_count:
                 max_coverage_count = coverage_count
                 max_candidate_line = candidate_line
@@ -221,9 +221,10 @@ def create(max_number, line_length, picked, cover, testmode, path):
         cur_line.append(range_number)
 
     # Step 1: Take the next line of $picked length
+    # For the very first line, this will be the same at cur_line. We are using CSNs here.
     for i in range(1, total_lines_from_picked + 1):
         
-        # Do not process this line if it's already covered
+        # Do not process this line if it's already covered:
         if i not in covered_picked_csns:
 
             # Get the best pair of lines.
@@ -242,6 +243,8 @@ def create(max_number, line_length, picked, cover, testmode, path):
 
                 # Take a copy of the current line so we can work off that.
                 cur_line2 = copy.copy(cur_line)
+
+                #print ('Current line2:', cur_line2)
 
                 # This is the combination of the existing (covered) CSNs and whatever the current best line ($line) covers
                 temp_covered_picked_csns = best_lines[line].union(covered_picked_csns)
@@ -267,8 +270,8 @@ def create(max_number, line_length, picked, cover, testmode, path):
                         if j not in temp_covered_picked_csns:
                             max_coverage_count, max_candidate_line, max_current_csns = get_best_line(covered_subsets_template, covered_subsets_length_template, missing_picked_cover_template, missing_length_template, temp_covered_picked_csns, cur_line2, max_number)
 
-                            # NOTE: this can be either >= or >
-                            if max_coverage_count + len(best_lines[line]) > combined_coverage_count:
+                            # NOTE 2: this can be either >= or >
+                            if max_coverage_count + len(best_lines[line]) >= combined_coverage_count:
 
                                 # This are all the CSNs that are covered with this current best line + the scan results
                                 combined_csns = max_current_csns.union(best_lines[line])

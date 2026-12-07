@@ -24,4 +24,4 @@ Cover: 5
 15 (100.0%): 2 3 7 8 9 10
 *****
 Total number of lines: 15
-Time taken: 0.46756625175476074
+Time taken: 0.03734397888183594
