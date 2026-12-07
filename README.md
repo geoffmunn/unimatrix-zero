@@ -15,7 +15,7 @@ Tests: `python -m pytest tests`
 
 ### Command line
 
-    python -m covermaster RANGE LINE_LENGTH PICKED GUARANTEE [--symmetric] [--optimise]
+    python -m covermaster RANGE LINE_LENGTH GUARANTEE PICKED [--symmetric] [--optimise]
 
 For example `python -m covermaster 10 6 4 4 --optimise`. The wheel is built with
 full search and saved in `results`, in the same layout as the earlier Unimatrix
@@ -24,7 +24,7 @@ so far, the line count and the time taken (in hours, minutes and seconds).
 
 The file is named after the wheel and its line count, two digits a number, in
 the order Range, Line length, Guarantee, Picked - `results/10,06,04,04=20.txt`
-for the example, and `20,10,09,10=3080.txt` for 20 10 10 9 with 3080 lines. A
+for the example, and `20,10,09,10=3080.txt` for 20 10 9 10 with 3080 lines. A
 smaller wheel found later is saved under its own count beside the earlier one,
 which is kept, and the smallest wheel saved is the one `--optimise`,
 `--symmetric` and `--report` work on. A file of nothing but lines of numbers
@@ -48,10 +48,10 @@ those numbers.
 
 ### Which command to use
 
-For 20/10/10/9, and any wheel where Range is twice Line length and twice
+For 20/10/9/10, and any wheel where Range is twice Line length and twice
 Picked, `--symmetric` on its own is the command to use:
 
-    python -m covermaster 20 10 10 9 --symmetric
+    python -m covermaster 20 10 9 10 --symmetric
 
 It gives 3076 lines, the same 3076 every time. `--optimise` is not needed with
 it: it works a line at a time and has found nothing smaller on a wheel built
@@ -60,11 +60,11 @@ these numbers is already saved in `results`, add `--overwrite` to build from
 nothing; without it the smallest saved wheel is polished instead of a new one
 being built.
 
-The same command gives the smallest wheels known for 20/10/10/8 and 20/10/10/7,
+The same command gives the smallest wheels known for 20/10/8/10 and 20/10/7/10,
 192 and 30 lines, the same wheel every time:
 
-    python -m covermaster 20 10 10 8 --symmetric
-    python -m covermaster 20 10 10 7 --symmetric
+    python -m covermaster 20 10 8 10 --symmetric
+    python -m covermaster 20 10 7 10 --symmetric
 
 These two are not found by symmetry but by the two constructions that
 `--symmetric` tries first where a line and what is picked are both half of the
@@ -74,14 +74,14 @@ For other wheels use `--optimise`, and add `--symmetric` to see whether a
 layout suits the numbers - it keeps the smaller of the symmetric wheel and the
 full-search one, so it costs time and never lines:
 
-    python -m covermaster 22 7 7 5 --optimise
-    python -m covermaster 22 7 7 5 --symmetric --optimise
+    python -m covermaster 22 7 5 7 --optimise
+    python -m covermaster 22 7 5 7 --symmetric --optimise
 
 What `--symmetric` does, in short (the details are under Symmetric builds):
 
 1. It lays the numbers out in grids, blocks or rings, tries each layout
    briefly, and builds the smallest wheel that stays the same under the best
-   layout's shifts (20/10/10/9: 3276 lines).
+   layout's shifts (20/10/9/10: 3276 lines).
 2. It gives up the shifts a few at a time, so that lines only the symmetry was
    asking for can go. The part of the wheel that never changes is frozen and
    the rest is worked on alone (3140, 3112, then 3090 lines).
@@ -119,7 +119,7 @@ smallest wheel. `--optimise` then works on the finished wheel:
    reaches the fewest lines any wheel could have.
 
 The search is random, so two runs rarely end with the same wheel. Stopping at the
-first failure makes the size largely a matter of luck: runs of 20/6/6/5 ended
+first failure makes the size largely a matter of luck: runs of 20/6/5/6 ended
 anywhere from 1005 to 1018 lines. With ten failures allowed, four runs ended at
 1007, 1010, 1010 and 1010 - at the cost of taking about three times as long, the
 last five minutes of which are the ten attempts that fail. `--optimise-attempts 1`
@@ -141,13 +141,13 @@ that found nothing smaller, so you can see what has already been tried:
  The annealing runs in compiled loops when numba is installed.
 
 For example 10/6/4/4 comes out of full search with 23 lines and is reduced to 20,
-the true minimum, and 22/7/7/5 goes from 276 lines to about 270. The result is always a complete wheel, but it differs from run
+the true minimum, and 22/7/5/7 goes from 276 lines to about 270. The result is always a complete wheel, but it differs from run
 to run, and more seconds per attempt can find smaller wheels.
 
 ### Symmetric builds
 
 Full search and `--optimise` work a line at a time and never find the regular
-structure that the smallest known wheels have: on 20/10/10/9 they stop at about
+structure that the smallest known wheels have: on 20/10/9/10 they stop at about
 4240 lines, where a wheel of 3114 was known. `--symmetric` looks for that
 structure directly:
 
@@ -161,7 +161,7 @@ structure directly:
    every block moving on one, or each going to twice its place), or a ring is
    turned. Lines
    then come in whole groups (a line and everything the shifts turn it into),
-   which makes the problem hundreds of times smaller: 20/10/10/9 has 184756
+   which makes the problem hundreds of times smaller: 20/10/9/10 has 184756
    combinations to cover, but only 1354 groups of them with its numbers in two
    3 x 3 grids. When Range is twice Line length and twice Picked, swapping every
    line for the numbers not on it is used as a symmetry as well.
@@ -186,7 +186,7 @@ structure directly:
    `--symmetric-seconds`. After a round that found a smaller wheel every search
    moves on to it; otherwise each carries on from where it was.
    - Half of the shifts are given up, as in step 3. Most of the wheel comes
-     through this unchanged - on 20/10/10/9, 2376 of the 3276 lines, the same
+     through this unchanged - on 20/10/9/10, 2376 of the 3276 lines, the same
      ones in every search. The lines that no search has changed are then
      *frozen*, and the symmetric wheel is relaxed again with
      only the rest to work on: a far smaller problem, which gets further.
@@ -225,7 +225,7 @@ wheel with full search as well, after the symmetric build, prints the line
 count of each and keeps the smaller wheel (the symmetric one if they are the
 same size). `--optimise` then works on the wheel that was kept.
 
-The layouts tried and their line counts are printed as it goes. On 20/10/10/9
+The layouts tried and their line counts are printed as it goes. On 20/10/9/10
 the symmetric build with the default settings gives 3076 lines, and gives the
 same 3076 lines every time it is run: the stages go 3276, 3140, 3112 and 3090,
 and the two polishes then end at 3080 and 3076. That is with the default seed.
@@ -239,7 +239,7 @@ and gives the same wheel. Full search then takes about 30 minutes and gives
 `--optimise`, in the same command or later, works on whichever wheel was kept.
 
 Where fewer numbers have to be right the blocks that change places are what
-helps. On 20/10/10/8 full search gives 327 lines (318 after `--optimise`) and
+helps. On 20/10/8/10 full search gives 327 lines (318 after `--optimise`) and
 the grids 344. With 5 blocks of 4 in any order and the pairs swapped in all at
 once the smallest wheel there can be is 232 lines (checked with an integer
 programming solver), and the build finds it. The symmetric part of `--symmetric` keeps 5 blocks of 4
@@ -256,7 +256,7 @@ Before the layouts are tried, `--symmetric` makes the wheel in two other ways
 where it can, and at the end keeps the smallest wheel of all (the symmetric one
 if it is as small as any). Both are for wheels in which a line and what is
 picked are half of the numbers, and both are how the smallest wheels known for
-20/10/10/7 and 20/10/10/8 turn out to be made up.
+20/10/7/10 and 20/10/8/10 turn out to be made up.
 
 *Halves of a grid.* Take 16 points, one for every way of answering four yes/no
 questions. A half is the points that give an even number of yeses (or an odd
@@ -264,8 +264,8 @@ number) to some of the questions: there are 30 halves, 8 points each, every
 half has its other half, and any two points are together in 7 of them. To get
 20 numbers, two of the points are made into three numbers each: a line that has
 the point gets the first two of them, a line that has not gets the third. That
-is 30 lines of 10. On 20/10/10/6 they cover everything as they are (a smaller
-grid does it in 14). On 20/10/10/7 they leave 2352 of the 184756 combinations
+is 30 lines of 10. On 20/10/6/10 they cover everything as they are (a smaller
+grid does it in 14). On 20/10/7/10 they leave 2352 of the 184756 combinations
 uncovered, and the wheel is *mended*: one number of a line is swapped for
 another, its complement following, with the temperature falling, until nothing
 is uncovered. Ten seeded searches do this from the same start and the first of
@@ -283,16 +283,16 @@ combinations are left for them to cover - small enough to search without any
 symmetry. Ten seeded searches each hold a number of these lines, picked at
 random to begin with (118 to 128 of them), and swap one for another while the
 temperature falls; when everything is covered the lines that are not needed are
-taken out, then one more, and the search goes on. On 20/10/10/8 the sets that
+taken out, then one more, and the search goes on. On 20/10/8/10 the sets that
 cover everything turn out to need exactly 116 of their lines, which with the 76
 makes 192. Neither 115, nor leaving the 16 to the search as well, has given
 anything smaller. Where the lines to choose from cannot cover what is left, as
-on 20/10/10/9, this is found out in a few seconds and the build goes on without
+on 20/10/9/10, this is found out in a few seconds and the build goes on without
 it.
 
 Both are seeded and counted like the rest, so the same command gives the same
 wheel. The symmetric build and full search still follow (212 and 327 lines on
-20/10/10/8), which is most of the time the command takes.
+20/10/8/10), which is most of the time the command takes.
 
 The symmetric search needs every possible line and every picked combination to
 be listed, so it refuses wheels with more than three million of either; the
@@ -333,14 +333,14 @@ its saved lines, independently of the generator:
 
 ## The model
 
-A wheel is described as range / line length / picked / guarantee:
+A wheel is described as range / line length / guarantee / picked:
 
 | Term | Allowed | Meaning | Original name |
 |------|---------|---------|---------------|
 | Range | line length+1 .. 99 | the wheel uses the numbers 1 to Range | Pool |
 | Line length | 3 .. 15 | how many numbers are on each line | Pick |
-| Picked | 2 .. 15 | how many numbers are picked (drawn) from the range | Hits |
 | Guarantee | 2 .. 14 | how many picked numbers at least one line is sure to have | Match |
+| Picked | 2 .. 15 | how many numbers are picked (drawn) from the range | Hits |
 
 Guarantee cannot be more than Line length or Picked. The original stopped at
 Pick 7, Match 6 and Hits 7; the wider limits are an extension. The code keeps the
@@ -384,21 +384,21 @@ Find, and the optimizer's advanced ("heating") options.
 - Full search gives the same lines as the original's algorithm (same scoring,
   same first-best tie-break). A score is remembered for every candidate line and
   only the ones a new line affects are adjusted, which makes high-Guarantee wheels
-  fast (20/10/10/9: 4,416 lines in about 5 seconds). When Guarantee is low relative
+  fast (20/10/9/10: 4,416 lines in about 5 seconds). When Guarantee is low relative
   to Line length and the range is large, a new line affects nearly every candidate.
   The old scores are then kept as upper limits (adding lines never raises a
   score), and only candidates whose limit reaches the best score found so far are
-  scored again, on several processor cores. 30/6/6/3 takes a couple of seconds,
-  and a full 49/6/6/3 wheel (322 lines) about a minute.
+  scored again, on several processor cores. 30/6/3/6 takes a couple of seconds,
+  and a full 49/6/3/6 wheel (322 lines) about a minute.
 - Scoring is compiled with numba (`covermaster/kernel.py`), which is several
   times faster than numpy for it: about 20 million candidate lines a second for
-  40/10/6/5 on 16 cores. The first run after installing or updating takes some
+  40/10/5/6 on 16 cores. The first run after installing or updating takes some
   seconds longer while numba compiles; the result is cached. If numba is not
   installed the program still works, with the slower numpy scoring, and gives
   the same wheels.
 - Very large wheels: the remembered scores need two bytes per candidate line
   (four when one line can cover more than 32,767 combinations), and up to 3 GB is
-  used for them. 40/10/6/5 has 848 million candidate lines and needs about 1.7 GB.
+  used for them. 40/10/5/6 has 848 million candidate lines and needs about 1.7 GB.
   Beyond 3 GB the search scores every candidate each round instead, which is far
   slower. The scores are kept in blocks with the highest score of each block
   noted, so a round only reads the blocks that could hold the next line. A wheel

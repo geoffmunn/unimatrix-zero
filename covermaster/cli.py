@@ -1,9 +1,9 @@
 """Command line: build one wheel and save it in the results directory.
 
-    python -m covermaster RANGE LINE_LENGTH PICKED GUARANTEE [--symmetric] [--optimise]
+    python -m covermaster RANGE LINE_LENGTH GUARANTEE PICKED [--symmetric] [--optimise]
 
 The wheel is written to ``results/RANGE,LINE_LENGTH,GUARANTEE,PICKED=LINES.txt``
-(two digits each, as in ``20,10,09,10=3080.txt`` for 20 10 10 9), so a smaller wheel found
+(two digits each, as in ``20,10,09,10=3080.txt`` for 20 10 9 10), so a smaller wheel found
 later is saved beside the one before it, and the smallest saved is the one
 later commands work on.  A ``Wheel RANGE LINE_LENGTH PICKED GUARANTEE.txt`` of
 earlier versions is still read.  The file is in the layout the earlier Unimatrix Zero generator used: a header, one
@@ -266,10 +266,10 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
     )
     parser.add_argument("range", type=int, help="highest number in the wheel (numbers run from 1)")
     parser.add_argument("line_length", type=int, help="how many numbers are on each line")
-    parser.add_argument("picked", type=int, help="how many numbers are picked (drawn)")
     parser.add_argument(
         "guarantee", type=int, help="how many picked numbers at least one line is sure to have"
     )
+    parser.add_argument("picked", type=int, help="how many numbers are picked (drawn)")
     parser.add_argument(
         "--optimise", "--optimize", action="store_true", dest="optimise",
         help="after building the wheel, try to make it smaller: take lines out, rearrange "

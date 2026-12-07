@@ -443,7 +443,7 @@ def test_time_taken_is_written_in_words(seconds, text):
 
 
 def test_command_line_writes_a_complete_wheel(tmp_path, capsys):
-    arguments = ["10", "6", "5", "4", "--results", str(tmp_path)]
+    arguments = ["10", "6", "4", "5", "--results", str(tmp_path)]
     assert cli.main(arguments) == 0
     path = _saved(tmp_path, 10, 6, 5, 4)
     plain = path.read_text()
@@ -463,7 +463,7 @@ def test_command_line_writes_a_complete_wheel(tmp_path, capsys):
 
 def test_command_line_rejects_impossible_wheels(tmp_path, capsys):
     with pytest.raises(SystemExit):
-        cli.main(["10", "6", "5", "7", "--results", str(tmp_path)])
+        cli.main(["10", "6", "7", "5", "--results", str(tmp_path)])
     assert "Guarantee cannot be more than" in capsys.readouterr().err
     assert not list(tmp_path.iterdir())
 
@@ -489,7 +489,7 @@ def test_coverage_report_matches_brute_force(v, k, t, m, count, monkeypatch):
 
 
 def test_report_is_attached_once_and_says_whether_the_guarantee_holds(tmp_path, capsys):
-    arguments = ["9", "4", "3", "2", "--results", str(tmp_path)]
+    arguments = ["9", "4", "2", "3", "--results", str(tmp_path)]
     assert cli.main(arguments + ["--report"]) == 1                # nothing saved yet
     assert cli.main(arguments + ["--no-report"]) == 0
     path = _saved(tmp_path, 9, 4, 3, 2)
@@ -513,7 +513,7 @@ def test_report_is_attached_once_and_says_whether_the_guarantee_holds(tmp_path, 
 def test_saved_wheels_are_named_in_engine_order_and_the_smallest_is_used(tmp_path, capsys):
     assert cli.result_file_name(20, 10, 10, 9, 3080) == "20,10,09,10=3080.txt"
     assert cli.saved_wheel_path(str(tmp_path), (9, 4, 3, 2)) is None
-    arguments = ["9", "4", "3", "2", "--no-report", "--results", str(tmp_path)]
+    arguments = ["9", "4", "2", "3", "--no-report", "--results", str(tmp_path)]
     earlier = tmp_path / "Wheel 9 4 3 2.txt"
     assert cli.main(arguments) == 0
     built = _saved(tmp_path, 9, 4, 3, 2)
@@ -535,12 +535,12 @@ def test_saved_wheels_are_named_in_engine_order_and_the_smallest_is_used(tmp_pat
 
 
 def test_new_wheels_get_a_report_by_default(tmp_path, capsys):
-    assert cli.main(["8", "3", "4", "3", "--results", str(tmp_path)]) == 0
+    assert cli.main(["8", "3", "3", "4", "--results", str(tmp_path)]) == 0
     assert "Guarantee MET" in _saved(tmp_path, 8, 3, 4, 3).read_text()
 
 
 def test_stopped_build_continues_from_its_saved_lines(tmp_path, capsys, monkeypatch):
-    arguments = ["12", "6", "5", "4", "--no-report", "--results", str(tmp_path)]
+    arguments = ["12", "6", "4", "5", "--no-report", "--results", str(tmp_path)]
     assert cli.main(arguments) == 0
     path = _saved(tmp_path, 12, 6, 5, 4)
     whole = [row for row in path.read_text().splitlines() if re.match(r"\d+ \(", row)]
@@ -577,7 +577,7 @@ def test_lines_are_saved_while_a_wheel_is_built(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(cli, "CHECKPOINT_INTERVAL", 0.0)
     monkeypatch.setattr(cli, "save_checkpoint", lambda path, tickets, seconds: (
         saves.append(len(tickets)), real_save(path, tickets, seconds)))
-    assert cli.main(["9", "4", "3", "2", "--no-report", "--results", str(tmp_path)]) == 0
+    assert cli.main(["9", "4", "2", "3", "--no-report", "--results", str(tmp_path)]) == 0
     assert saves and saves == sorted(saves)
     assert [item.name for item in tmp_path.iterdir()] == [_saved(tmp_path, 9, 4, 3, 2).name]
 
@@ -585,7 +585,7 @@ def test_lines_are_saved_while_a_wheel_is_built(tmp_path, capsys, monkeypatch):
 def test_unusable_saved_lines_are_not_continued(tmp_path, capsys):
     partial = _partial(tmp_path, 9, 4, 3, 2)
     partial.write_text("1 2 3 4 5\n")
-    arguments = ["9", "4", "3", "2", "--no-report", "--results", str(tmp_path)]
+    arguments = ["9", "4", "2", "3", "--no-report", "--results", str(tmp_path)]
     assert cli.main(arguments) == 1
     assert "--restart" in capsys.readouterr().out
     assert cli.main(arguments + ["--restart"]) == 0
@@ -1251,7 +1251,7 @@ def test_polish_wheel_refuses_an_incomplete_wheel():
 
 
 def test_command_line_polishes_a_saved_wheel(tmp_path, capsys):
-    arguments = ["12", "6", "6", "5", "--results", str(tmp_path)]
+    arguments = ["12", "6", "5", "6", "--results", str(tmp_path)]
     assert cli.main(arguments) == 0
     path = _saved(tmp_path, 12, 6, 6, 5)
 
@@ -1274,7 +1274,7 @@ def test_command_line_polishes_a_saved_wheel(tmp_path, capsys):
 
 def test_command_line_seed_decides_the_symmetric_wheel(tmp_path):
     def build(folder, seed):
-        arguments = ["12", "6", "6", "5", "--symmetric", "--symmetric-seconds", "0.3", "--no-report",
+        arguments = ["12", "6", "5", "6", "--symmetric", "--symmetric-seconds", "0.3", "--no-report",
                      "--seed", str(seed), "--results", str(tmp_path / folder)]
         assert cli.main(arguments) == 0
         text = _saved(tmp_path / folder, 12, 6, 6, 5).read_text()
@@ -1284,7 +1284,7 @@ def test_command_line_seed_decides_the_symmetric_wheel(tmp_path):
 
 
 def test_command_line_does_not_polish_a_saved_wheel_without_complement_pairs(tmp_path, capsys):
-    arguments = ["9", "3", "3", "2", "--results", str(tmp_path)]
+    arguments = ["9", "3", "2", "3", "--results", str(tmp_path)]
     assert cli.main(arguments) == 0
     assert cli.main(arguments + ["--symmetric"]) == 1
     assert "already exists" in capsys.readouterr().out
@@ -1392,7 +1392,7 @@ def test_symmetric_build_refuses_wheels_that_are_too_large():
 
 
 def test_command_line_builds_a_symmetric_wheel(tmp_path, capsys):
-    arguments = ["12", "6", "6", "5", "--symmetric", "--symmetric-seconds", "0.5",
+    arguments = ["12", "6", "5", "6", "--symmetric", "--symmetric-seconds", "0.5",
                  "--results", str(tmp_path)]
     assert cli.main(arguments) == 0
     plain = _saved(tmp_path, 12, 6, 6, 5).read_text()
@@ -1413,7 +1413,7 @@ def test_command_line_builds_a_symmetric_wheel(tmp_path, capsys):
 
 def test_symmetric_falls_back_to_full_search_when_the_wheel_is_too_large(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(symmetric_module, "SUBSET_LIMIT", 10)
-    arguments = ["10", "6", "5", "4", "--symmetric", "--symmetric-seconds", "0.5",
+    arguments = ["10", "6", "4", "5", "--symmetric", "--symmetric-seconds", "0.5",
                  "--results", str(tmp_path)]
     assert cli.main(arguments) == 0
     assert "Building with full search only" in capsys.readouterr().out

@@ -7,7 +7,7 @@ the same when a ring is turned, a grid is shifted along its rows or columns,
 or the numbers of a block are swapped in pairs.  Lines then
 come in whole *orbits* (a line together with everything the symmetry turns
 it into), and so do the combinations to be covered, which makes the problem
-hundreds of times smaller: 20/10/10/9 has 184756 combinations but, with its
+hundreds of times smaller: 20/10/9/10 has 184756 combinations but, with its
 numbers in two 3 x 3 grids, only 1354 orbits of them.
 
 A problem that small is searched by annealing over whole orbits, with
@@ -67,15 +67,15 @@ SWEEPS_PER_TRIAL = 3
 # The layout that is kept is then built again from nothing, this many times
 # by every worker, each time for as long as a trial.  The workers anneal at
 # temperatures from BUILD_HEAT down to this share of it, because how hot is
-# best depends on the wheel: 20/10/10/9 is built at BUILD_HEAT, and
-# 20/10/10/8 in blocks of four comes out anywhere from 232 to 350 lines there
+# best depends on the wheel: 20/10/9/10 is built at BUILD_HEAT, and
+# 20/10/8/10 in blocks of four comes out anywhere from 232 to 350 lines there
 # but at 232 time after time at a fifth of it.
 BUILD_RESTARTS = 3
 BUILD_COOLEST = 0.1
 # It is also built from only its smaller orbits of lines: once from those
 # below the largest size, once from those below the next, and so on, this
 # many times.  The lines of a small orbit have a symmetry of their own, and
-# some wheels are made of nothing else: 20/10/10/8 with the blocks turned and
+# some wheels are made of nothing else: 20/10/8/10 with the blocks turned and
 # stepped is 212 lines, all in orbits of 40 or fewer, which is found every
 # time when the orbits of 80 and 160 are left out and hardly ever otherwise.
 SMALLER_BUILDS = 2
@@ -85,7 +85,7 @@ SMALLER_BUILDS = 2
 # between these over SWAP_STRETCHES stretches of the changes that
 # SWAP_WORK_PER_SECOND makes of the seconds per stage.  Each worker starts
 # from lines picked at random, as many as a share of what covering greedily
-# takes, the shares spread between SWAP_START.  20/10/10/8 takes 175 lines
+# takes, the shares spread between SWAP_START.  20/10/8/10 takes 175 lines
 # greedily; started from 118 to 126 it is covered, about a fifth of the way
 # through cooling to 0.3, by a set that has all it needs in 116 of its lines;
 # so the cooling stops at 0.95, which is a third of the way.
@@ -101,7 +101,7 @@ SWAP_LIMIT = 200_000_000
 # of a line for another while the temperature, in uncovered combinations,
 # cools between these.  A change costs a look at every combination, and
 # MEND_WORK_PER_SECOND of those are made for each of the seconds per stage.
-# 20/10/10/7 starts 1.3% uncovered and is mended in about a tenth of that.
+# 20/10/7/10 starts 1.3% uncovered and is mended in about a tenth of that.
 MEND_SHARE = 0.03
 MEND_HEAT = (20.0, 2.0)
 MEND_WORK_PER_SECOND = 310_000_000.0
@@ -113,14 +113,14 @@ SWEEPS_PER_STAGE = 5
 POLISH_HEAT = (0.25, 0.30)
 # The same with part of the wheel frozen.  Hotter is too much for a whole
 # wheel - it shakes loose the lines that should stay - but with those
-# frozen it is what gets the rest rearranged: on 20/10/10/9 a wheel of 3088
+# frozen it is what gets the rest rearranged: on 20/10/9/10 a wheel of 3088
 # lines that gave nothing more at POLISH_HEAT went to 3074 in three rounds.
 FROZEN_POLISH_HEAT = (0.45, 0.62)
 POLISH_WORKERS = 10
 POLISH_FAILED_ROUNDS = 3
 # Polishing is done this many times over at once, each with its own workers
 # and seed and each from the same wheel, and the smallest wheel is kept.  Where
-# one ends is partly luck: on 20/10/10/9, from the same wheel of 3090 lines,
+# one ends is partly luck: on 20/10/9/10, from the same wheel of 3090 lines,
 # six of them ended at 3076, 3078, 3078, 3080, 3080 and 3082.
 POLISH_CHAINS = 2
 # Relaxing the symmetry of a wheel built in complement pairs: how many rounds
@@ -128,7 +128,7 @@ POLISH_CHAINS = 2
 RELAX_FAILED_ROUNDS = 1
 # Once part of the symmetric wheel has been frozen, the rest is relaxed from
 # the symmetric wheel again for this many rounds.  What every later stage
-# reaches depends on how this goes: on 20/10/10/9 about one search in
+# reaches depends on how this goes: on 20/10/9/10 about one search in
 # twenty-five finds a wheel of about 3114 lines here and the others one of
 # 3130 to 3155, and a build that has it ends near 3080 lines where one that
 # has not ends near 3098.  More rounds make it likelier to be found and take
@@ -147,7 +147,7 @@ ANNEAL_WORK_PER_SECOND = 60_000_000.0
 POLISH_WORK_PER_SECOND = 60_000_000.0
 # Seconds' worth of compiled changes between looks at whether to stop.
 SLICE_SECONDS = 0.25
-# The seed when none is given.  With it the build of 20/10/10/9 is one that
+# The seed when none is given.  With it the build of 20/10/9/10 is one that
 # finds the smaller wheel when relaxing (see RELAX_RESTARTS); seed 1 is not.
 SEED = 2
 # Most lines or combinations a wheel may have for its orbits to be worked
@@ -1002,7 +1002,7 @@ def block_build(
     Part of such a wheel is always the same (see block_lines) and the rest
     is chosen from far fewer lines than there are, which is a search small
     enough to be made without any symmetry.  It is how the smallest known
-    wheel for 20/10/10/8, of 192 lines, is made up, and this builds one of
+    wheel for 20/10/8/10, of 192 lines, is made up, and this builds one of
     192 as well.  None too if the lines to choose from cannot cover what
     is left, as when nearly every number has to be right; if it was
     cancelled before anything was covered; or if the lines that are always
@@ -1195,7 +1195,7 @@ def half_build(
     Where the halves leave a few combinations uncovered (MEND_SHARE of them
     at most) the wheel is mended: one number of a line is swapped for
     another, its complement following, until everything is covered.  That
-    is how 20/10/10/7 comes to 30 lines, the size of the smallest wheel
+    is how 20/10/7/10 comes to 30 lines, the size of the smallest wheel
     known for it: the 30 halves of a grid of 16 points, two of the points
     made into three numbers each, leave 1.3% uncovered."""
     pool, pick, guarantee, picked = parameters
@@ -1563,7 +1563,7 @@ def _relaxed_in_pairs(
     keep finding something.
 
     1. Half of the turns and shifts are given up, as in any relaxing.  Most
-       of the wheel comes through this unchanged: on 20/10/10/9, 2376 of the
+       of the wheel comes through this unchanged: on 20/10/9/10, 2376 of the
        3276 lines, the same ones in every search.  The lines that no search
        has changed, nor anything the full layout makes of them, are then
        frozen (see OrbitSearch.freeze) and the symmetric wheel is relaxed
@@ -1573,7 +1573,7 @@ def _relaxed_in_pairs(
        RELAX_RESTARTS.
     2. With two turns or shifts left, each is tried on its own by half of
        the searches, and the one that gives the smaller wheel is kept.
-       Which one is kept matters: on 20/10/10/9 one gave 3096 to 3102 lines
+       Which one is kept matters: on 20/10/9/10 one gave 3096 to 3102 lines
        and the other 3108 to 3112.
     3. The wheel is polished in complement pairs (see polish_wheel), the
        frozen lines still frozen until the last few rounds.
@@ -1687,7 +1687,7 @@ def polish_wheel(
     range must be 2 x line length = 2 x picked.  Returns the smallest wheel
     found, which is the one given if nothing smaller was.
 
-    How far one polishing search gets is largely luck - on 20/10/10/9, runs
+    How far one polishing search gets is largely luck - on 20/10/9/10, runs
     from the same wheel of 3276 lines ended anywhere from 3112 to 3146 after
     five minutes.  So it is done by several workers at once, at slightly
     different temperatures, in rounds of `seconds` (see _Rounds) - and that

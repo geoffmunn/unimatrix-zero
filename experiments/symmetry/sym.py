@@ -1,4 +1,4 @@
-"""Experiment: shrink a 20/10/10/9 wheel that a symmetry group leaves unchanged.
+"""Experiment: shrink a 20/10/9/10 wheel that a symmetry group leaves unchanged.
 
     python sym.py GROUP TEMPERATURE SECONDS OUT [START_FILE]
 

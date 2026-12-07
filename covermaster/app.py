@@ -192,14 +192,14 @@ class MainWindow:
         parameters = ttk.LabelFrame(left, text=" Wheel Parameters : ", padding=6)
         parameters.pack(anchor="n")
         self.parameter_vars: dict[str, tk.StringVar] = {}
-        # Shown as range / line length / picked / guarantee: the numbers the
-        # wheel uses, how many are on a line, how many are drawn, and how
-        # many of those at least one line is sure to have.
+        # Shown as range / line length / guarantee / picked: the numbers the
+        # wheel uses, how many are on a line, how many of the drawn numbers
+        # at least one line is sure to have, and how many are drawn.
         limits = {
             "Range": (MIN_PICK + 1, MAX_POOL),
             "Line length": (MIN_PICK, MAX_PICK),
-            "Picked": (MIN_HITS, MAX_HITS),
             "Guarantee": (MIN_MATCH, MAX_MATCH),
+            "Picked": (MIN_HITS, MAX_HITS),
         }
         self.parameter_spins: list[ttk.Spinbox] = []
         for row, (name, (low, high)) in enumerate(limits.items()):

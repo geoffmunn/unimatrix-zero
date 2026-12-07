@@ -55,7 +55,7 @@ AIMED_SHARE = 0.5
 AIMED_LINES = 12
 # Failed attempts in a row that end shrink() when it is used from the
 # command line or the window.  With 1 the size of the result is largely luck
-# (20/6/6/5 ended anywhere from 1005 to 1018 lines); with 10, four runs of
+# (20/6/5/6 ended anywhere from 1005 to 1018 lines); with 10, four runs of
 # that wheel ended at 1007, 1010, 1010 and 1010.
 FAILURES_ALLOWED = 10
 # Memory for remembered hit ranks, which make trying a change cheap.
