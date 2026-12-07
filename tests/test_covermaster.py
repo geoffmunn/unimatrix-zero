@@ -985,6 +985,9 @@ def test_block_build_is_seeded_and_complete_and_only_for_wheels_that_suit():
     assert notes[0] == "3 blocks of 4 as two pairs each: 16 lines are fixed, the rest are chosen from 64"
     assert notes[-1] == f"3 blocks of 4 as two pairs each: {len(wheel)} lines"
     assert symmetric_module.block_build(parameters, 0.2, 3, cancel=lambda: True) is None
+    # Only wanted if smaller than a wheel there already is: 16 lines are always there.
+    assert symmetric_module.block_build(parameters, 0.2, 3, below=16) is None
+    assert symmetric_module.block_build(parameters, 0.2, 3, below=17) == wheel
     # Nearly every number right: the lines to choose from cannot cover what is left.
     assert symmetric_module.block_build((12, 6, 5, 6), 0.2) is None
     # An even number of blocks, numbers left over, a line that is not half, another number picked.
@@ -1007,6 +1010,11 @@ def test_symmetric_build_keeps_the_smaller_of_the_two_builds(monkeypatch):
     def blocks_give(wheel):
         monkeypatch.setattr(symmetric_module, "block_build", lambda *args: wheel)
 
+    def halves_give(wheel):
+        monkeypatch.setattr(symmetric_module, "half_build", lambda *args: wheel)
+
+    halves_give(None)
+
     seen: list[int] = []
     notes: list[str] = []
     blocks_give(large)
@@ -1016,7 +1024,7 @@ def test_symmetric_build_keeps_the_smaller_of_the_two_builds(monkeypatch):
     assert result == large and seen == [2]
     layouts_give([larger])
     assert symmetric_build((12, 6, 4, 6), note=notes.append) == large
-    assert notes == ["Keeping the wheel built in blocks: 2 lines, against 3"]
+    assert notes == ["Keeping the wheel that was not built by symmetry: 2 lines, against 3"]
     seen.clear()
     layouts_give([larger, small])
     assert symmetric_build((12, 6, 4, 6), found=lambda wheel: seen.append(len(wheel))) == small
@@ -1033,6 +1041,66 @@ def test_symmetric_build_keeps_the_smaller_of_the_two_builds(monkeypatch):
         symmetric_build((12, 6, 4, 6))
     blocks_give(large)
     assert symmetric_build((12, 6, 4, 6)) == large
+    # Of the halves and the blocks, the smaller; the halves if they are the same size.
+    monkeypatch.setattr(symmetric_module, "_layout_build", lambda *args: list(larger))
+    halves_give(small)
+    assert symmetric_build((12, 6, 4, 6)) == small
+    halves_give(larger)
+    assert symmetric_build((12, 6, 4, 6)) == large
+    halves_give([(6, 7, 8, 9, 10, 11), (0, 1, 2, 3, 4, 5)])
+    assert symmetric_build((12, 6, 4, 6)) == [(6, 7, 8, 9, 10, 11), (0, 1, 2, 3, 4, 5)]
+
+
+def test_lines_made_from_the_halves_of_a_grid():
+    grid = symmetric_module.half_lines(4, 0)
+    # 30 halves of 16 points; with each its other half; two points together in 7.
+    assert len(set(grid)) == 30 and all(len(line) == 8 for line in grid)
+    assert all(tuple(sorted(set(range(16)) - set(line))) in grid for line in grid)
+    assert {sum(1 for line in grid if a in line and b in line)
+            for a, b in itertools.combinations(range(16), 2)} == {7}
+    lines = symmetric_module.half_lines(4, 2)
+    assert len(set(lines)) == 30 and all(len(set(line)) == 10 for line in lines)
+    assert {number for line in lines for number in line} == set(range(20))
+    assert all(tuple(sorted(set(range(20)) - set(line))) in lines for line in lines)
+    # A point made into three numbers: its first two go together, the third without them.
+    for first in (0, 3):
+        assert all((first in line) == (first + 1 in line) != (first + 2 in line) for line in lines)
+
+
+def test_half_build_gives_the_halves_where_they_cover_everything():
+    notes: list[str] = []
+    wheel = symmetric_module.half_build((12, 6, 4, 6), note=notes.append)
+    assert wheel == sorted(symmetric_module.half_lines(3, 2))
+    assert count_uncovered(12, 6, 4, 6, wheel) == 0
+    assert notes == ["Halves of a grid of yes/no answers: 14 lines"]
+    # The smallest grid whose halves are enough is taken.
+    assert len(symmetric_module.half_build((12, 6, 3, 6))) == 6
+    # Nearly every number right, a line that is not half, another number picked: none.
+    for unsuitable in ((12, 6, 5, 6), (12, 5, 4, 6), (12, 6, 4, 5)):
+        assert symmetric_module.half_build(unsuitable) is None
+    assert symmetric_module.half_build((12, 6, 4, 6), cancel=lambda: True) is None
+
+
+def test_a_wheel_that_leaves_a_little_uncovered_is_mended():
+    parameters = (10, 5, 4, 5)
+    wheel = sorted(symmetric_module.half_lines(3, 1))
+    everything = set(range(10))
+    # Spoil it: one number of a line swapped for another, and its complement to match.
+    for line in wheel:
+        spoilt = tuple(sorted(set(line) - {line[-1]} | {min(everything - set(line))}))
+        others = [other for other in wheel
+                  if set(other) not in (set(line), everything - set(line))]
+        damaged = sorted(others + [spoilt, tuple(sorted(everything - set(spoilt)))])
+        if len(set(damaged)) == len(wheel) and count_uncovered(*parameters, damaged):
+            break
+    else:
+        pytest.fail("no line spoils the wheel")
+    mended = symmetric_module._mended(parameters, damaged, 0.5, 3, lambda: False)
+    assert mended and len(set(mended)) == len(wheel)
+    assert count_uncovered(*parameters, mended) == 0
+    assert all(tuple(sorted(everything - set(line))) in mended for line in mended)
+    assert mended == symmetric_module._mended(parameters, damaged, 0.5, 3, lambda: False)
+    assert symmetric_module._mended(parameters, damaged, 0.5, 3, lambda: True) is None
 
 
 def test_building_again_is_seeded_and_gives_a_complete_wheel():

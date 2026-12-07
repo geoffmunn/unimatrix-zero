@@ -48,7 +48,9 @@ import numpy as np
 
 from . import kernel
 from .cover import Ticket
-from .engine import CancelCheck, CoverageEngine, EngineError, lex_batches, rank_rows
+from .engine import (
+    CancelCheck, CoverageEngine, EngineError, count_uncovered, lex_batches, rank_rows,
+)
 
 # What one uncovered combination costs, in lines.  Above 1 a wheel is never
 # better off leaving a combination uncovered than adding a line for it.
@@ -85,14 +87,24 @@ SMALLER_BUILDS = 2
 # from lines picked at random, as many as a share of what covering greedily
 # takes, the shares spread between SWAP_START.  20/10/10/8 takes 175 lines
 # greedily; started from 118 to 126 it is covered, about a fifth of the way
-# through the cooling, by a set that has all it needs in 116 of its lines.
-SWAP_HEAT = (1.8, 0.3)
-SWAP_STRETCHES = 100
+# through cooling to 0.3, by a set that has all it needs in 116 of its lines;
+# so the cooling stops at 0.95, which is a third of the way.
+SWAP_HEAT = (1.8, 0.95)
+SWAP_STRETCHES = 36
 SWAP_WORK_PER_SECOND = 22_000_000.0
 SWAP_LEAST_WORK = 200.0
 SWAP_START = (0.67, 0.73)
 # Most (combination, line to choose from) pairs it will tabulate.
 SWAP_LIMIT = 200_000_000
+# Building from halves (see half_build): a wheel that leaves no more than
+# this share of the combinations uncovered is mended, by swapping one number
+# of a line for another while the temperature, in uncovered combinations,
+# cools between these.  A change costs a look at every combination, and
+# MEND_WORK_PER_SECOND of those are made for each of the seconds per stage.
+# 20/10/10/7 starts 1.3% uncovered and is mended in about a tenth of that.
+MEND_SHARE = 0.03
+MEND_HEAT = (20.0, 2.0)
+MEND_WORK_PER_SECOND = 310_000_000.0
 SWEEPS_PER_STAGE = 5
 # Polishing: the temperatures the workers are spread over, as shares of the
 # largest orbit of combinations; the most workers (one to a processor core);
@@ -981,6 +993,7 @@ def block_build(
     seed: int = SEED,
     cancel: CancelCheck = _never_cancel,
     note: Optional[Callable[[str], None]] = None,
+    below: Optional[int] = None,
 ) -> Optional[list[Ticket]]:
     """A wheel built in blocks of four, or None if this wheel cannot be:
     for an odd number of blocks with nothing left over, a line and what is
@@ -991,8 +1004,9 @@ def block_build(
     enough to be made without any symmetry.  It is how the smallest known
     wheel for 20/10/10/8, of 192 lines, is made up, and this builds one of
     192 as well.  None too if the lines to choose from cannot cover what
-    is left, as when nearly every number has to be right, or if it was
-    cancelled before anything was covered."""
+    is left, as when nearly every number has to be right; if it was
+    cancelled before anything was covered; or if the lines that are always
+    there are already `below` or more, when it is only wanted if smaller."""
     pool, pick, guarantee, picked = parameters
     count = pool // 4
     if pool % 4 or count % 2 == 0 or count < 3 or pick * 2 != pool or picked != pick:
@@ -1001,6 +1015,8 @@ def block_build(
         return None
     say = note or (lambda text: None)
     fixed, choose = block_lines(count)
+    if below is not None and len(fixed) >= below:
+        return None
     draws = np.fromiter(
         (_mask(draw) for draw in itertools.combinations(range(pool), picked)),
         dtype=np.int64, count=comb(pool, picked),
@@ -1033,6 +1049,182 @@ def block_build(
     return wheel
 
 
+# ------------------------------------------------------ building from halves
+
+
+def half_lines(dimensions: int, split: int) -> list[Ticket]:
+    """The lines of a wheel made from the halves of a grid of yes/no
+    answers.
+
+    The grid has 2 ** dimensions points, one for every way of answering
+    `dimensions` yes/no questions.  A half is the points that give an even
+    number of yeses (or an odd number) to some of the questions; there are
+    2 * (2 ** dimensions - 1) of them, any two points are together in just
+    under half of them, and with every half comes the other half.
+
+    A line is a half, with the first `split` points each made into three
+    numbers: where the point is in the half the line has the first two of
+    them, and where it is not, the third.  So there are 2 ** dimensions +
+    2 * split numbers and a line is half of them."""
+    points = 1 << dimensions
+
+    def numbers(point: int, inside: bool) -> tuple[int, ...]:
+        if point >= split:
+            return (split * 3 + point - split,) if inside else ()
+        return (point * 3, point * 3 + 1) if inside else (point * 3 + 2,)
+
+    return [
+        tuple(sorted(
+            number for point in range(points)
+            for number in numbers(point, bin(point & questions).count("1") % 2 == odd)
+        ))
+        for questions in range(1, points) for odd in (0, 1)
+    ]
+
+
+@_compiled
+def _ones(mask):
+    count = 0
+    while mask:
+        mask &= mask - 1
+        count += 1
+    return count
+
+
+@_compiled
+def _mend_moves(draws, lines, covering, state, low, high, hot, cold, moves, numbers):
+    """Swap one number of a line for one it has not, `moves` times or until
+    nothing is uncovered.  A line stands for itself and its complement, and
+    covers a draw that has at most `low` or at least `high` of its numbers.
+    state: [draws uncovered]."""
+    ratio = (cold / hot) ** (1.0 / moves)
+    temperature = hot
+    for _ in range(moves):
+        if state[0] == 0:
+            return
+        temperature *= ratio
+        at = np.random.randint(lines.size)
+        old = lines[at]
+        out = np.random.randint(numbers)
+        while not (old >> out) & 1:
+            out = np.random.randint(numbers)
+        into = np.random.randint(numbers)
+        while (old >> into) & 1:
+            into = np.random.randint(numbers)
+        new = old ^ (1 << out) ^ (1 << into)
+        delta = 0
+        for draw in range(draws.size):
+            before = _ones(draws[draw] & old)
+            after = _ones(draws[draw] & new)
+            was = before >= high or before <= low
+            now = after >= high or after <= low
+            if was and not now and covering[draw] == 1:
+                delta += 1
+            elif now and not was and covering[draw] == 0:
+                delta -= 1
+        if delta <= 0 or np.random.random() < np.exp(-delta / temperature):
+            for draw in range(draws.size):
+                before = _ones(draws[draw] & old)
+                after = _ones(draws[draw] & new)
+                was = before >= high or before <= low
+                now = after >= high or after <= low
+                if was and not now:
+                    covering[draw] -= 1
+                elif now and not was:
+                    covering[draw] += 1
+            lines[at] = new
+            state[0] += delta
+
+
+def _mended(
+    parameters: tuple[int, int, int, int], wheel: Sequence[Ticket], seconds: float, seed: int,
+    cancel: CancelCheck,
+) -> Optional[list[Ticket]]:
+    """The wheel, which is lines together with their complements, with
+    numbers swapped until it covers everything; None if no worker got it
+    there.  Every worker starts from the wheel, seeded, and the first of
+    them that mends it gives the answer, so the same seed gives the same
+    wheel."""
+    pool, pick, guarantee, picked = parameters
+    everything = (1 << pool) - 1
+    # A draw and its complement are covered by the same lines, and so are a line's.
+    draws = np.fromiter(
+        (_mask(draw) for draw in itertools.combinations(range(pool), picked) if draw[0] == 0),
+        dtype=np.int64, count=comb(pool, picked) // 2,
+    )
+    start = np.array(sorted(_mask(line) for line in wheel if line[0] == 0), dtype=np.int64)
+    low, high = picked - guarantee, guarantee
+    covering = np.zeros(draws.size, dtype=np.int32)
+    for line in start:
+        shared = _shared(draws, int(line))
+        covering += (shared >= high) | (shared <= low)
+    moves = max(1, int(seconds * MEND_WORK_PER_SECOND / draws.size))
+    count = polish_workers()
+
+    def job(at: int) -> Optional[np.ndarray]:
+        if cancel():
+            return None
+        lines, mine = start.copy(), covering.copy()
+        state = np.array([(mine == 0).sum()], dtype=np.int64)
+        _seed((seed * 1_000_003 + 65_537 * (at + 1)) % 2**31)
+        _mend_moves(draws, lines, mine, state, low, high, MEND_HEAT[0], MEND_HEAT[1], moves, pool)
+        return lines if state[0] == 0 else None
+
+    with ThreadPoolExecutor(count) as threads:
+        jobs = [threads.submit(job, at) for at in range(count)]
+        while wait(jobs, timeout=0.5).not_done:
+            pass                         # in short waits, so that Ctrl+C is noticed
+        mended = [lines for lines in (done.result() for done in jobs) if lines is not None]
+    if not mended or cancel():
+        return None
+    masks = {int(mask) for line in mended[0] for mask in (int(line), everything ^ int(line))}
+    return sorted(tuple(n for n in range(pool) if mask >> n & 1) for mask in masks)
+
+
+def half_build(
+    parameters: tuple[int, int, int, int],
+    seconds: float = STAGE_SECONDS,
+    seed: int = SEED,
+    cancel: CancelCheck = _never_cancel,
+    note: Optional[Callable[[str], None]] = None,
+) -> Optional[list[Ticket]]:
+    """The smallest complete wheel made from the halves of a grid (see
+    half_lines), or None if there is none.  A line and what is picked both
+    have to be half of the numbers.
+
+    Where the halves leave a few combinations uncovered (MEND_SHARE of them
+    at most) the wheel is mended: one number of a line is swapped for
+    another, its complement following, until everything is covered.  That
+    is how 20/10/10/7 comes to 30 lines, the size of the smallest wheel
+    known for it: the 30 halves of a grid of 16 points, two of the points
+    made into three numbers each, leave 1.3% uncovered."""
+    pool, pick, guarantee, picked = parameters
+    if not has_complement(parameters) or comb(pool, picked) > SUBSET_LIMIT:
+        return None
+    say = note or (lambda text: None)
+    name = "Halves of a grid of yes/no answers"
+    dimensions = 2
+    while (1 << dimensions) <= pool:
+        points = 1 << dimensions
+        split = (pool - points) // 2
+        dimensions += 1
+        if split > points or cancel():
+            continue
+        wheel = sorted(half_lines(dimensions - 1, split))
+        uncovered = count_uncovered(*parameters, wheel)
+        if uncovered is None:
+            return None
+        if uncovered and uncovered <= MEND_SHARE * comb(pool, picked):
+            say(f"{name}: {len(wheel)} lines leave {uncovered} combinations uncovered; mending")
+            mended = _mended(parameters, wheel, seconds, seed, cancel)
+            uncovered = 0 if mended is not None and len(set(mended)) == len(wheel) else uncovered
+            wheel = mended or wheel
+        if uncovered == 0:
+            say(f"{name}: {len(wheel)} lines")
+            return wheel
+    return None
+
+
 def symmetric_build(
     parameters: tuple[int, int, int, int],
     seconds: float = STAGE_SECONDS,
@@ -1042,8 +1234,9 @@ def symmetric_build(
     note: Optional[Callable[[str], None]] = None,
 ) -> list[Ticket]:
     """Build a complete wheel by way of a symmetric one, and where it can
-    be, in blocks as well (see block_build); the smaller wheel is returned,
-    the symmetric one if they are the same size.
+    be, from the halves of a grid (see half_build) and in blocks (see
+    block_build) as well; the smallest wheel is returned, the symmetric one
+    if it is as small as any.
 
     The same seed gives the same wheel every time, however long the machine
     takes over it (unless it is cancelled part of the way).  found(wheel) is
@@ -1051,9 +1244,16 @@ def symmetric_build(
     being done.  Raises EngineError if the wheel is too large for this.
     """
     say = note or (lambda text: None)
-    built = block_build(parameters, seconds, seed, cancel, note)
+    built = half_build(parameters, seconds, seed, cancel, note)
     if built is not None and found:
         found(list(built))
+    blocks = block_build(
+        parameters, seconds, seed, cancel, note, None if built is None else len(built)
+    )
+    if blocks is not None and (built is None or len(blocks) < len(built)):
+        built = blocks
+        if found:
+            found(list(built))
 
     def smaller(wheel: list[Ticket]) -> None:
         if found and (built is None or len(wheel) < len(built)):
@@ -1066,7 +1266,7 @@ def symmetric_build(
             raise
         return built
     if built is not None and len(built) < len(wheel):
-        say(f"Keeping the wheel built in blocks: {len(built)} lines, against {len(wheel)}")
+        say(f"Keeping the wheel that was not built by symmetry: {len(built)} lines, against {len(wheel)}")
         return built
     return wheel
 

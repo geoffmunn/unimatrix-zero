@@ -46,6 +46,57 @@ those numbers.
 | `--no-report` | Save a new wheel without a coverage report. |
 | `--results DIRECTORY` | Save somewhere other than `results`. |
 
+### Which command to use
+
+For 20/10/10/9, and any wheel where Range is twice Line length and twice
+Picked, `--symmetric` on its own is the command to use:
+
+    python -m covermaster 20 10 10 9 --symmetric
+
+It gives 3076 lines, the same 3076 every time. `--optimise` is not needed with
+it: it works a line at a time and has found nothing smaller on a wheel built
+this way (tried on one of 3104 lines), so it only adds time. If a wheel for
+these numbers is already saved in `results`, add `--overwrite` to build from
+nothing; without it the smallest saved wheel is polished instead of a new one
+being built.
+
+The same command gives the smallest wheels known for 20/10/10/8 and 20/10/10/7,
+192 and 30 lines, the same wheel every time:
+
+    python -m covermaster 20 10 10 8 --symmetric
+    python -m covermaster 20 10 10 7 --symmetric
+
+These two are not found by symmetry but by the two constructions that
+`--symmetric` tries first where a line and what is picked are both half of the
+numbers (see Wheels that are constructed, below).
+
+For other wheels use `--optimise`, and add `--symmetric` to see whether a
+layout suits the numbers - it keeps the smaller of the symmetric wheel and the
+full-search one, so it costs time and never lines:
+
+    python -m covermaster 22 7 7 5 --optimise
+    python -m covermaster 22 7 7 5 --symmetric --optimise
+
+What `--symmetric` does, in short (the details are under Symmetric builds):
+
+1. It lays the numbers out in grids, blocks or rings, tries each layout
+   briefly, and builds the smallest wheel that stays the same under the best
+   layout's shifts (20/10/10/9: 3276 lines).
+2. It gives up the shifts a few at a time, so that lines only the symmetry was
+   asking for can go. The part of the wheel that never changes is frozen and
+   the rest is worked on alone (3140, 3112, then 3090 lines).
+3. It polishes what is left twice over, from the same wheel with two different
+   seeds, and keeps the smaller result (3080 and 3076 lines).
+4. It builds the wheel with full search as well (4416 lines) and saves the
+   smaller of the two, as `results/20,10,09,10=3076.txt`.
+
+Every random choice comes from a seed and the work is counted, not timed, so
+the same command gives the same wheel on any machine. The line count does
+depend on the seed: the default was chosen because it finds the smaller wheel
+in step 2, and other seeds usually end some lines higher. The smallest wheel
+known here, 3074 lines, came from an experiment by hand and is saved in
+`results`; no build from nothing has reached it.
+
 ### Making a wheel smaller
 
 Full search adds the best line it can find each time, which rarely gives the
@@ -104,8 +155,11 @@ structure directly:
    5 x 5, as many as fit), blocks of four, or rings - and the wheel is required
    to stay the same when a grid is shifted along its rows or columns, the
    numbers of a block are swapped in pairs (in every block at once, in one
-   block separately from the others, or in each block separately), or a ring
-   is turned. Lines
+   block separately from the others, or in each block separately), the blocks
+   of four change places with each other (in any order, with or without the
+   pairs being swapped as well; or, with five blocks or more, in fewer ways:
+   every block moving on one, or each going to twice its place), or a ring is
+   turned. Lines
    then come in whole groups (a line and everything the shifts turn it into),
    which makes the problem hundreds of times smaller: 20/10/10/9 has 184756
    combinations to cover, but only 1354 groups of them with its numbers in two
@@ -114,7 +168,16 @@ structure directly:
 2. Each layout is tried for a tenth of `--symmetric-seconds`, by annealing over
    whole groups of lines (a group is put in or taken out, at a cost of its lines
    against the combinations it covers). The layout with the smallest wheel is
-   kept and given the full time.
+   kept and given the full time. It is then built again from nothing thirty
+   times, briefly, at temperatures from the usual one down to a tenth of it,
+   and the smallest wheel of all is taken: how hot is best depends on the
+   wheel, and some layouts give a much smaller wheel when annealed cooler.
+   It is also built from its smaller groups of lines alone, with the largest
+   size of group left out and then the two largest. The lines of a small
+   group have a symmetry of their own, and some wheels are made of nothing
+   else; the search rarely finds those while the large groups, which far
+   outnumber the small, are there to be tried. (The layouts added most
+   recently, the blocks that change places, are tried this way too.)
 3. The symmetry is then relaxed in stages: half of the shifts are given up each
    time, and the search carries on from the wheel it has, which lets it drop
    lines that only the symmetry was asking for.
@@ -150,8 +213,7 @@ If the wheel is already saved, and Range is twice Line length and twice Picked,
 pairs, with its symmetric lines frozen at first as in a build (the lines that
 are there together with everything a layout makes of them, under the layout
 that gives the most), and a smaller wheel, if one is found, is saved as a new
-file; if none is, the
-run is added to the record in the file. Ctrl+C keeps the smallest wheel found so
+file; if none is, the run is added to the record in the file. Ctrl+C keeps the smallest wheel found so
 far, and the same command carries on from it. A wheel that was not built in
 complement pairs (one from full search or `--optimise`) first has the complement
 of every line added, so it starts out larger and polishing may not win that
@@ -175,6 +237,62 @@ and gives the same wheel. Full search then takes about 30 minutes and gives
 4416. Two of these builds run side by side on a 22-core machine took 3 hours
 40 minutes each, full search included; one alone has not been timed.
 `--optimise`, in the same command or later, works on whichever wheel was kept.
+
+Where fewer numbers have to be right the blocks that change places are what
+helps. On 20/10/10/8 full search gives 327 lines (318 after `--optimise`) and
+the grids 344. With 5 blocks of 4 in any order and the pairs swapped in all at
+once the smallest wheel there can be is 232 lines (checked with an integer
+programming solver), and the build finds it. The symmetric part of `--symmetric` keeps 5 blocks of 4
+turned and stepped, with the pairs swapped in all at once, and gives 212 lines,
+the same every time - again the fewest that symmetry allows. All 212 are in
+groups of 40 lines or fewer, where most groups have 160, so it is found when
+the wheel is built from the smaller groups alone. The later stages do nothing
+for this wheel: relaxing finds nothing smaller, and with only the complement
+left it is too large to polish, which the build says when it gets there. The wheel the command gives is smaller still, 192 lines, because the one that is constructed (below) is kept in its place.
+
+#### Wheels that are constructed
+
+Before the layouts are tried, `--symmetric` makes the wheel in two other ways
+where it can, and at the end keeps the smallest wheel of all (the symmetric one
+if it is as small as any). Both are for wheels in which a line and what is
+picked are half of the numbers, and both are how the smallest wheels known for
+20/10/10/7 and 20/10/10/8 turn out to be made up.
+
+*Halves of a grid.* Take 16 points, one for every way of answering four yes/no
+questions. A half is the points that give an even number of yeses (or an odd
+number) to some of the questions: there are 30 halves, 8 points each, every
+half has its other half, and any two points are together in 7 of them. To get
+20 numbers, two of the points are made into three numbers each: a line that has
+the point gets the first two of them, a line that has not gets the third. That
+is 30 lines of 10. On 20/10/10/6 they cover everything as they are (a smaller
+grid does it in 14). On 20/10/10/7 they leave 2352 of the 184756 combinations
+uncovered, and the wheel is *mended*: one number of a line is swapped for
+another, its complement following, with the temperature falling, until nothing
+is uncovered. Ten seeded searches do this from the same start and the first of
+them to finish gives the wheel: 30 lines, in about five minutes. It is tried
+for grids of 4, 8, 16... points, smallest first, and mending is only tried
+where at most 3% is uncovered.
+
+*Blocks of four.* The numbers are put in an odd number of blocks of four, each
+block two pairs. Some lines are always in the wheel: every line made of whole
+blocks and one pair of another block (60 of them for 20 numbers), and every
+line made of one pair from each block with the second pair taken an even number
+of times (16). The rest are chosen from the lines that have one number of each
+pair of every block, 1024 instead of 184756, and only 25984 different
+combinations are left for them to cover - small enough to search without any
+symmetry. Ten seeded searches each hold a number of these lines, picked at
+random to begin with (118 to 128 of them), and swap one for another while the
+temperature falls; when everything is covered the lines that are not needed are
+taken out, then one more, and the search goes on. On 20/10/10/8 the sets that
+cover everything turn out to need exactly 116 of their lines, which with the 76
+makes 192. Neither 115, nor leaving the 16 to the search as well, has given
+anything smaller. Where the lines to choose from cannot cover what is left, as
+on 20/10/10/9, this is found out in a few seconds and the build goes on without
+it.
+
+Both are seeded and counted like the rest, so the same command gives the same
+wheel. The symmetric build and full search still follow (212 and 327 lines on
+20/10/10/8), which is most of the time the command takes.
 
 The symmetric search needs every possible line and every picked combination to
 be listed, so it refuses wheels with more than three million of either; the
