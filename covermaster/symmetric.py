@@ -312,6 +312,27 @@ def layouts(pool: int) -> Iterator[Layout]:
             + ": pairs swapped in all at once",
             (turn, pairs[0], stepped, pairs[1]), apart=True,
         )
+    # One number outside a ring of the rest, where the ring is a prime number
+    # long: the ring is turned, every place goes to so many times itself, and
+    # the whole is turned inside out (place x goes to -1/x, with the number
+    # outside standing for what has no place; this is the group PSL(2, p)).
+    # Twenty numbers can then change places in 3420 ways, which leaves very
+    # few groups of lines.  The smallest wheel known for 20/10/10/11 is one.
+    ring = pool - 1
+    if ring >= 5 and all(ring % divisor for divisor in range(2, int(ring ** 0.5) + 1)):
+        root = next(
+            root for root in range(2, ring)
+            if len({pow(root, power, ring) for power in range(1, ring)}) == ring - 1
+        )
+        yield Layout(
+            f"one ring of {ring} and a number outside: turned, multiplied and turned inside out",
+            (
+                tuple((x + 1) % ring for x in range(ring)) + (ring,),
+                tuple(root * root * x % ring for x in range(ring)) + (ring,),
+                (ring,) + tuple(-pow(x, ring - 2, ring) % ring for x in range(1, ring)) + (0,),
+            ),
+            apart=True,
+        )
 
 
 # ------------------------------------------------------------------- orbits

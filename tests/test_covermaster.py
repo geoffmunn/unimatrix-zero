@@ -876,14 +876,42 @@ def test_symmetric_layouts_rearrange_the_numbers(pool):
         assert all(sorted(generator) == list(range(pool)) for generator in layout.generators)
 
 
+def _in_blocks(pool):
+    """The layouts without the ring with a number outside, which comes last where there is one."""
+    return [layout for layout in layouts(pool) if "outside" not in layout.name]
+
+
+def test_a_ring_with_a_number_outside_changes_places_in_many_ways():
+    # 20 numbers: a ring of 19 and one outside, 20 x 19 x 9 orders of them.  6 numbers: 60.
+    for pool, orders in ((20, 3420), (6, 60)):
+        layout = list(layouts(pool))[-1]
+        assert layout.apart and layout.name == (
+            f"one ring of {pool - 1} and a number outside: turned, multiplied and turned inside out")
+        reached = {tuple(range(pool))}
+        frontier = list(reached)
+        while frontier:
+            new = [tuple(generator[n] for n in order) for order in frontier
+                   for generator in layout.generators]
+            frontier = [order for order in set(new) if order not in reached]
+            reached.update(frontier)
+        assert len(reached) == orders
+    # Only where the ring is a prime number long.
+    for pool in (10, 16, 21):
+        assert _in_blocks(pool) == list(layouts(pool))
+    # The few groups of lines it leaves are enough for a complete wheel.
+    search = OrbitSearch((8, 4, 4, 5), list(layouts(8))[-1].generators, False)
+    search.run(0.2, (0.5, 0.03), 3, lambda: False)
+    assert count_uncovered(8, 4, 4, 5, search.wheel()) == 0
+
+
 def test_blocks_in_any_order_can_be_put_in_every_order():
-    apart = [layout for layout in layouts(14) if layout.apart]
+    apart = [layout for layout in _in_blocks(14) if layout.apart]
     assert [layout.name for layout in apart] == [
         "3 blocks of 4 in any order, 2 numbers left over",
         "3 blocks of 4 in any order, 2 numbers left over: pairs swapped in all at once",
     ]
     # Layouts that were there before come first, and none of them is tried apart.
-    names = [layout.name for layout in layouts(14)]
+    names = [layout.name for layout in _in_blocks(14)]
     assert names[-2:] == [layout.name for layout in apart]
     reached = {tuple(range(14))}
     frontier = list(reached)
@@ -902,10 +930,10 @@ def test_blocks_in_any_order_can_be_put_in_every_order():
 
 
 def test_blocks_turned_and_stepped_change_places_in_twenty_ways():
-    names = [layout.name for layout in layouts(20)]
+    names = [layout.name for layout in _in_blocks(20)]
     assert names[-1] == "5 blocks of 4 turned and stepped: pairs swapped in all at once"
     assert not any("stepped" in layout.name for layout in layouts(16))      # four blocks only
-    layout = list(layouts(20))[-1]
+    layout = _in_blocks(20)[-1]
     assert layout.apart
     reached = {tuple(range(20))}
     frontier = list(reached)
@@ -920,7 +948,7 @@ def test_blocks_turned_and_stepped_change_places_in_twenty_ways():
     # Seven blocks go to twice their place, eight to three times it (twice would
     # land two together), and six to neither.
     for pool, expected in ((28, 2), (32, 3)):
-        stepped = list(layouts(pool))[-1]
+        stepped = _in_blocks(pool)[-1]
         assert "turned and stepped" in stepped.name
         assert sorted(stepped.generators[2]) == list(range(pool))
         assert stepped.generators[2][4] == expected * 4

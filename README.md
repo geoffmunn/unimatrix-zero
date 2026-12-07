@@ -70,6 +70,16 @@ These two are not found by symmetry but by the two constructions that
 `--symmetric` tries first where a line and what is picked are both half of the
 numbers (see Wheels that are constructed, below).
 
+It is also the command for 20/10/10/11, where every 11 numbers picked have to
+have a whole line among them:
+
+    python -m covermaster 20 10 10 11 --symmetric
+
+It gives 21470 lines, the same every time, 524 fewer than the 21994 that was
+the smallest known (full search gives about 22600). The wheel is found by
+symmetry alone: a ring of 19 numbers with one number outside (see Symmetric
+builds, step 1).
+
 For other wheels use `--optimise`, and add `--symmetric` to see whether a
 layout suits the numbers - it keeps the smaller of the symmetric wheel and the
 full-search one, so it costs time and never lines:
@@ -159,7 +169,16 @@ structure directly:
    of four change places with each other (in any order, with or without the
    pairs being swapped as well; or, with five blocks or more, in fewer ways:
    every block moving on one, or each going to twice its place), or a ring is
-   turned. Lines
+   turned. Where one less than Range is a prime number there is one layout
+   more: a ring of all the numbers but one, with that one outside. The ring is
+   turned, every place goes to so many times itself, and the whole is turned
+   inside out (place x goes to -1/x, counting round the ring, with the number
+   outside standing in for the place that has none). Twenty numbers change
+   places in 3420 ways like this, and 20/10/10/11 is left with 74 groups of
+   lines to choose from, for 52 groups of combinations; the smallest wheel
+   they allow has 21470 lines, and the build finds it in the first seconds.
+   Relaxing the symmetry afterwards, and `--optimise`, find nothing smaller.
+   Lines
    then come in whole groups (a line and everything the shifts turn it into),
    which makes the problem hundreds of times smaller: 20/10/9/10 has 184756
    combinations to cover, but only 1354 groups of them with its numbers in two
@@ -242,13 +261,15 @@ Where fewer numbers have to be right the blocks that change places are what
 helps. On 20/10/8/10 full search gives 327 lines (318 after `--optimise`) and
 the grids 344. With 5 blocks of 4 in any order and the pairs swapped in all at
 once the smallest wheel there can be is 232 lines (checked with an integer
-programming solver), and the build finds it. The symmetric part of `--symmetric` keeps 5 blocks of 4
-turned and stepped, with the pairs swapped in all at once, and gives 212 lines,
-the same every time - again the fewest that symmetry allows. All 212 are in
-groups of 40 lines or fewer, where most groups have 160, so it is found when
-the wheel is built from the smaller groups alone. The later stages do nothing
-for this wheel: relaxing finds nothing smaller, and with only the complement
-left it is too large to polish, which the build says when it gets there. The wheel the command gives is smaller still, 192 lines, because the one that is constructed (below) is kept in its place.
+programming solver), and the build finds it. The symmetric part of
+`--symmetric` keeps 5 blocks of 4 turned and stepped, with the pairs swapped in
+all at once, and gives 212 lines, the same every time - again the fewest that
+symmetry allows. All 212 are in groups of 40 lines or fewer, where most groups
+have 160, so it is found when the wheel is built from the smaller groups alone.
+The later stages do nothing for this wheel: relaxing finds nothing smaller, and
+with only the complement left it is too large to polish, which the build says
+when it gets there. The wheel the command gives is smaller still, 192 lines,
+because the one that is constructed (below) is kept in its place.
 
 #### Wheels that are constructed
 
