@@ -1503,3 +1503,106 @@ def test_export_writes_only_the_lines_beside_the_results_file(tmp_path, capsys):
     assert not (tmp_path / "empty.export.txt").exists()
     # An exported file is not taken for a saved wheel.
     assert cli.saved_wheel_path(str(tmp_path), (9, 4, 3, 2)) == saved
+
+
+def test_join_builds_a_wheel_from_two_saved_wheels_of_one_number_fewer(tmp_path, capsys):
+    """--join: draws without the highest number are covered by the saved wheel
+    of one number fewer, draws with it by the saved wheel of one fewer of
+    everything with the highest number added to its lines."""
+    results = str(tmp_path)
+    # Neither part is saved yet: the join says what to build and builds nothing.
+    assert cli.main(["9", "4", "3", "4", "--join", "--results", results]) == 1
+    said = capsys.readouterr().out
+    assert "8 4 3 4" in said and "8 3 2 3" in said
+    assert cli.saved_wheel_path(results, (9, 4, 4, 3)) is None
+    assert cli.main(["8", "4", "3", "4", "--no-report", "--results", results]) == 0
+    assert cli.main(["8", "3", "2", "3", "--no-report", "--results", results]) == 0
+    without = cli.load_saved_wheel(cli.saved_wheel_path(results, (8, 4, 4, 3)), 8, 4)[0]
+    with_it = cli.load_saved_wheel(cli.saved_wheel_path(results, (8, 3, 3, 2)), 8, 3)[0]
+    assert cli.main(["9", "4", "3", "4", "--join", "--no-report", "--results", results]) == 0
+    joined = cli.load_saved_wheel(cli.saved_wheel_path(results, (9, 4, 4, 3)), 9, 4)[0]
+    assert count_uncovered(9, 4, 3, 4, joined) == 0
+    assert set(joined) == set(without) | {ticket + (8,) for ticket in with_it}
+
+
+def test_join_is_refused_where_a_part_would_not_be_a_wheel(tmp_path, capsys):
+    assert cli.joined_parts((21, 10, 10, 9)) == ((20, 10, 10, 9), (20, 9, 9, 8))
+    # The second part would guarantee one number fewer than a wheel may.
+    assert cli.joined_parts((9, 4, 3, 2)) == ()
+    assert cli.main(["9", "4", "2", "3", "--join", "--results", str(tmp_path)]) == 1
+    assert "cannot be joined" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        cli.main(["9", "4", "3", "4", "--join", "--symmetric", "--results", str(tmp_path)])
+
+
+def test_reference_starts_from_a_wheel_in_the_reference_directory(tmp_path, capsys):
+    """--reference: the wheel in results/reference stands in for a build; a
+    smaller wheel goes in the results, and the reference is left as it is."""
+    results = tmp_path / "results"
+    elsewhere = str(tmp_path / "elsewhere")
+    # No reference wheel yet.
+    assert cli.main(["9", "4", "2", "3", "--reference", "--results", str(results)]) == 1
+    assert "No reference wheel" in capsys.readouterr().out
+    assert cli.main(["9", "4", "2", "3", "--no-report", "--results", elsewhere]) == 0
+    wheel = cli.load_saved_wheel(cli.saved_wheel_path(elsewhere, (9, 4, 3, 2)), 9, 4)[0]
+    # A reference with lines to spare: the wheel and every line it lacks from 1 2 3 x.
+    spare = [(0, 1, 2, last) for last in range(3, 9) if (0, 1, 2, last) not in wheel]
+    padded = sorted(wheel + spare)
+    directory = results / cli.REFERENCE_DIRECTORY
+    directory.mkdir(parents=True)
+    reference = directory / f"09,04,02,03={len(padded)}.txt"
+    text = "".join(" ".join(f"{number + 1:02d}" for number in ticket) + chr(10) for ticket in padded)
+    reference.write_text(text)
+    # Without --optimise nothing is gained, and the reference is not copied.
+    assert cli.main(["9", "4", "2", "3", "--reference", "--no-rebuild", "--no-report",
+                     "--results", str(results)]) == 0
+    assert cli.saved_wheel_path(str(results), (9, 4, 3, 2)) is None
+    assert cli.main(["9", "4", "2", "3", "--reference", "--no-rebuild", "--optimise",
+                     "--optimise-seconds", "1", "--optimise-attempts", "1", "--no-report",
+                     "--results", str(results)]) == 0
+    saved = cli.saved_wheel_path(str(results), (9, 4, 3, 2))
+    smaller = cli.load_saved_wheel(saved, 9, 4)[0]
+    assert len(smaller) < len(padded) and count_uncovered(9, 4, 2, 3, smaller) == 0
+    assert "reference wheel" in open(saved).read()
+    assert reference.read_text() == text
+    # The saved wheel is now the smaller: the reference is passed over.
+    capsys.readouterr()
+    assert cli.main(["9", "4", "2", "3", "--reference", "--results", str(results)]) == 1
+    assert "already as small" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        cli.main(["9", "4", "2", "3", "--reference", "--join", "--results", str(results)])
+
+
+def test_near_symmetries_of_a_wheel_are_found_and_it_is_rebuilt_with_them(tmp_path, capsys):
+    """A wheel that a turn of the ring leaves unchanged, with a few lines taken
+    out: the turn is no longer a symmetry but is found as a near one, and the
+    rebuilt wheel is complete."""
+    pool, pick = 9, 4
+    turn = tuple((number + 1) % pool for number in range(pool))
+    search = symmetric_module.OrbitSearch((pool, pick, 3, 4), (turn,), False)
+    symmetric_module._seed(3)
+    search.run(1.0, symmetric_module.BUILD_HEAT, 2)
+    whole = search.wheel()
+    assert count_uncovered(pool, pick, 3, 4, whole) == 0
+    wheel = whole[2:]                                 # no longer symmetric
+    near = symmetric_module.near_symmetries(pool, wheel)
+    assert near == sorted(near) and tuple(range(pool)) not in [change for _, change in near]
+    lines = set(wheel)
+    for missed, change in near[:5]:
+        moved = {tuple(sorted(change[number] for number in line)) for line in wheel}
+        assert missed == len(moved - lines)
+    generators, grown = symmetric_module.rebuild_symmetry(pool, wheel)
+    assert generators and set(wheel) <= set(grown)
+    for change in generators:
+        assert {tuple(sorted(change[number] for number in line)) for line in grown} == set(grown)
+    rebuilt = symmetric_module.rebuild_wheel((pool, pick, 3, 4), grown, 0.5, seed=1)
+    assert rebuilt is not None and count_uncovered(pool, pick, 3, 4, rebuilt) == 0
+    assert rebuilt == symmetric_module.rebuild_wheel((pool, pick, 3, 4), grown, 0.5, seed=1)
+    # From the command line: the reference is rebuilt before anything else.
+    directory = tmp_path / cli.REFERENCE_DIRECTORY
+    directory.mkdir()
+    (directory / f"09,04,03,04={len(grown)}.txt").write_text(
+        "".join(" ".join(f"{number + 1:02d}" for number in line) + chr(10) for line in grown))
+    assert cli.main(["9", "4", "3", "4", "--reference", "--symmetric-seconds", "0.5", "--no-report",
+                     "--results", str(tmp_path)]) == 0
+    assert "near symmetr" in capsys.readouterr().out

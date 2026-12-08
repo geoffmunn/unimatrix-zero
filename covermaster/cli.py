@@ -30,7 +30,9 @@ from .engine import CoverageEngine, EngineError, validate_parameters
 from .anneal import FAILURES_ALLOWED, shrink
 from .generator import GenerateOptions, generate
 from . import symmetric as symmetric_module
-from .symmetric import SEED, STAGE_SECONDS, has_complement, polish_wheel, symmetric_build, symmetric_core
+from .symmetric import (
+    SEED, STAGE_SECONDS, has_complement, polish_wheel, rebuild_wheel, symmetric_build, symmetric_core,
+)
 from .report import REPORT_MARKER, attach_report, build_report, format_report, read_result, shown_percent
 
 RESULTS_DIRECTORY = "results"
@@ -43,6 +45,10 @@ OPTIMISE_SECONDS = 30.0
 # Heading of the record of optimise runs in a results file, and its rows.
 RUNS_HEADING = "Optimisation runs:"
 _RUN_ROW = re.compile(r"^  \d+: (.+)$", re.MULTILINE)
+
+
+# Where reference wheels are looked for, inside the results directory.
+REFERENCE_DIRECTORY = "reference"
 
 
 def _stem(number_range: int, line_length: int, picked: int, guarantee: int) -> str:
@@ -196,6 +202,66 @@ def load_saved_wheel(
     return tickets, parse_duration(taken.group(1)) if taken else 0.0, runs, report
 
 
+def joined_parts(wheel: tuple[int, int, int, int]) -> tuple[tuple[int, int, int, int], ...]:
+    """The two wheels, of one number fewer, that the wheel is joined from, each
+    as (range, line length, picked, guarantee) like `wheel`; () if it cannot be
+    joined (one of the two would not be a wheel).
+
+    A draw without the highest number is a draw of the first; a draw with it
+    is a draw of the second and the highest number.
+    """
+    number_range, line_length, picked, guarantee = wheel
+    parts = (
+        (number_range - 1, line_length, picked, guarantee),
+        (number_range - 1, line_length - 1, picked - 1, guarantee - 1),
+    )
+    try:
+        for part_range, part_length, part_picked, part_guarantee in parts:
+            validate_parameters(part_range, part_length, part_guarantee, part_picked)
+    except EngineError:
+        return ()
+    return parts
+
+
+def join_wheels(number_range: int, without: Sequence[Ticket], with_it: Sequence[Ticket]) -> list[Ticket]:
+    """A wheel on number_range numbers from two on one number fewer: the lines
+    of `without` as they are, and the lines of `with_it`, which are one number
+    shorter, with the highest number added to each."""
+    highest = number_range - 1
+    return sorted(
+        {tuple(ticket) for ticket in without} | {tuple(ticket) + (highest,) for ticket in with_it}
+    )
+
+
+def load_joined_wheel(directory: str, wheel: tuple[int, int, int, int]) -> list[Ticket]:
+    """The wheel joined from the two saved in directory (see joined_parts).
+    Raises CoverError, saying what to build first, if it cannot be."""
+    parts = joined_parts(wheel)
+    if not parts:
+        raise CoverError("this wheel cannot be joined from two wheels of one number fewer")
+    loaded = []
+    missing = []
+    for part in parts:
+        path = saved_wheel_path(directory, part)
+        if path is None:
+            missing.append(f"{part[0]} {part[1]} {part[3]} {part[2]}")
+            continue
+        try:
+            tickets = load_saved_wheel(path, part[0], part[1])[0]
+        except OSError as error:
+            raise CoverError(f"{path} cannot be read: {error}") from None
+        except CoverError as error:
+            raise CoverError(f"{path} cannot be used: {error}") from None
+        print(f"Joining the {len(tickets)} lines saved in {path}")
+        loaded.append(tickets)
+    if missing:
+        raise CoverError(
+            f"no wheel is saved in {directory} for " + " or for ".join(missing)
+            + "; build " + ("it" if len(missing) == 1 else "them") + " first"
+        )
+    return join_wheels(wheel[0], *loaded)
+
+
 def checkpoint_path(directory: str, wheel: tuple[int, int, int, int]) -> str:
     """Where the lines of an unfinished build of a wheel are kept."""
     return os.path.join(directory, _stem(*wheel) + ".partial.txt")
@@ -323,6 +389,34 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
         "seed gives (default: %(default)g)",
     )
     parser.add_argument(
+        "--join", action="store_true",
+        help="build the wheel from two wheels already saved, both of one number fewer: "
+        "the wheel with the same line length, guarantee and picked, and the wheel with "
+        "one fewer of each, to whose lines the highest number is added. The first covers "
+        "every draw without the highest number and the second every draw with it. Follow "
+        "with --optimise, which usually finds a good deal to take out of a joined wheel",
+    )
+    parser.add_argument(
+        "--reference", action="store_true",
+        help="start from a reference wheel instead of building one: the smallest wheel for "
+        f"these numbers in the {REFERENCE_DIRECTORY} directory inside the results directory, "
+        "named like a saved wheel (21,10,09,10=5925.txt) and holding its lines, one to a row. "
+        "The wheel is rebuilt by way of its near symmetries (see --no-rebuild); follow with "
+        "--optimise to make it smaller. The reference file is never changed; a "
+        "smaller wheel is saved in the results directory as usual. If a wheel as small as "
+        "the reference is already saved, that wheel is carried on from instead",
+    )
+    parser.add_argument(
+        "--no-rebuild", action="store_true", dest="no_rebuild",
+        help="with --reference: leave the reference wheel as it is. Otherwise it is first "
+        "rebuilt by way of its near symmetries, if it has any: changes of places of the "
+        "numbers that send most of its lines to its lines. The wheel is made wholly "
+        "symmetric, annealed among the wheels with those symmetries, and the symmetries "
+        "are relaxed one at a time; each stage takes --symmetric-seconds, and --seed and "
+        "--symmetric-pairs apply. The rebuilt wheel can be larger than the reference, but "
+        "--optimise can often take lines out of it where it could not out of the reference",
+    )
+    parser.add_argument(
         "--overwrite", action="store_true",
         help="build the wheel again even if one is already saved"
     )
@@ -351,6 +445,8 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
         parser.error("--optimise-attempts must be at least 1.")
     if options.symmetric_seconds <= 0:
         parser.error("--symmetric-seconds must be more than 0.")
+    if options.join + options.symmetric + options.reference > 1:
+        parser.error("--join, --symmetric and --reference are three ways to come by a wheel; give one.")
     if options.symmetric_pairs <= 0:
         parser.error("--symmetric-pairs must be more than 0.")
     return options
@@ -392,6 +488,30 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     if options.report:
         return _report_saved_wheel(path, options.results, wheel)
     saved = path is not None and not options.overwrite
+    # --reference: a wheel from the reference directory stands in for a build,
+    # unless a wheel at least as small is already saved.
+    reference: list[Ticket] = []
+    if options.reference:
+        directory = os.path.join(options.results, REFERENCE_DIRECTORY)
+        reference_path = saved_wheel_path(directory, wheel)
+        if reference_path is None:
+            print(f"No reference wheel for these numbers is in {directory}.")
+            return 1
+        try:
+            reference = load_saved_wheel(reference_path, options.range, options.line_length)[0]
+        except (CoverError, OSError) as error:
+            print(f"Cannot use {reference_path}: {error}.")
+            return 1
+        if saved:
+            try:
+                lines_already = len(load_saved_wheel(path, options.range, options.line_length)[0])
+            except (CoverError, OSError):
+                lines_already = len(reference) + 1
+            if lines_already <= len(reference):
+                print(f"{path} is already as small as the reference wheel of {len(reference)} lines.")
+                reference = []
+            else:
+                saved = False
     parameters = (options.range, options.line_length, options.guarantee, options.picked)
     # A saved wheel can be polished only where the complement is a symmetry.
     polishing = saved and options.symmetric and has_complement(parameters)
@@ -427,6 +547,10 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
             return 1
         print(f"Continuing from {len(tickets)} lines saved earlier in {unfinished}")
 
+    if reference and not continued:
+        tickets = list(reference)
+        runs.append(f"started from the {len(reference)} lines of the reference wheel {reference_path}")
+        print(f"Starting from the {len(reference)} lines of the reference wheel {reference_path}")
     progress = _Progress(tickets, partial, seconds_before)
     try:
         if polishing:
@@ -452,6 +576,34 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                 f"{format_duration(progress.seconds - started)} (polished in complement "
                 f"pairs, {options.symmetric_seconds:g} seconds per round, seed {options.seed})"
             )
+        elif reference and not continued and not options.no_rebuild:
+            # Rebuilt by way of its near symmetries (see rebuild_wheel): another
+            # wheel, often one that lines can be taken out of.
+            print("Looking for near symmetries of the reference wheel", flush=True)
+            symmetric_module.RELATION_LIMIT = int(options.symmetric_pairs * 1e6)
+            rebuilt = rebuild_wheel(
+                parameters, tickets, options.symmetric_seconds, options.seed,
+                note=lambda text: print(text, flush=True),
+            )
+            if rebuilt is not None:
+                runs.append(
+                    f"rebuilt by way of its near symmetries: {len(tickets)} to {len(rebuilt)} lines "
+                    f"({options.symmetric_seconds:g} seconds per stage, seed {options.seed})"
+                )
+                tickets[:] = rebuilt
+                progress.save()
+                print(f"Rebuilt: {len(tickets)} lines", flush=True)
+        elif options.join and (saved or continued):
+            print("--join only applies to a new build; carrying on from the saved lines.")
+        elif options.join:
+            # A complete wheel from two saved ones; nothing is searched for here.
+            try:
+                tickets[:] = load_joined_wheel(options.results, wheel)
+            except CoverError as error:
+                print(f"Cannot join this wheel: {error}.")
+                return 1
+            progress.save()
+            print(f"Joined: {len(tickets)} lines", flush=True)
         elif options.symmetric and (saved or continued):
             print("--symmetric only applies to a new build; carrying on from the saved lines.")
         elif options.symmetric:
@@ -530,6 +682,12 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
             file.write(format_result(*wheel, tickets, seconds, runs) + saved_report)
         _remove(partial, earlier_partial)
         print(f"No smaller wheel found; the run is noted in {path}.")
+        return 0
+
+    if reference and len(tickets) >= len(reference):
+        # Nothing gained: the reference wheel is not copied into the results.
+        _remove(partial, earlier_partial)
+        print(f"No wheel smaller than the reference wheel of {len(reference)} lines was found.")
         return 0
 
     text = format_result(*wheel, tickets, seconds, runs)

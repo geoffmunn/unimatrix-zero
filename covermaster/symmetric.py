@@ -1260,6 +1260,693 @@ def half_build(
     return None
 
 
+# -------------------------------------------------------- building in pairs
+# 20/9/7/9: the numbers are ten pairs, n and n + 10, the five pairs of odd
+# numbers on one side and the five of even numbers on the other.  160 lines
+# are given by a rule (see pair_lines), the rest are found by swapping, and
+# then lines are taken out one at a time (see pair_build).
+
+PAIR_WHEEL = (20, 9, 7, 9)
+# Which of four families of words goes with each two pairs of a side.
+_PAIR_FAMILY = {
+    (0, 4): 0, (1, 2): 0, (1, 3): 0, (0, 2): 1, (3, 4): 1,
+    (0, 3): 2, (2, 4): 2, (1, 4): 3, (2, 3): 3, (0, 1): 3,
+}
+# The numbers with the two sides changed over.
+_PAIR_TURN = (19, 8, 7, 4, 3, 6, 5, 2, 1, 10, 9, 18, 17, 14, 13, 16, 15, 12, 11, 0)
+# Finding the rest: how many lines each of the searches holds, the
+# temperature (in combinations uncovered) they cool between, in so many
+# stretches, and the changes each tries for a second of the stage.
+PAIR_REST = (64, 64, 63, 63, 63, 63, 62, 62, 62, 62)
+PAIR_REST_HEAT = (6.0, 0.4)
+PAIR_REST_STRETCHES = 10
+PAIR_REST_MOVES_PER_SECOND = 1_350_000.0
+# Taking a line out: the temperatures of the searches, turn about, and the
+# changes each tries for a second of the stage.
+PAIR_TRIM_HEAT = (0.6, 0.8, 1.0)
+PAIR_TRIM_MOVES_PER_SECOND = 33_000.0
+
+
+def _word_family(word: Sequence[int]) -> int:
+    """Which of the four families a choice of one number from each of five
+    pairs is in.  The fourth pair is apart from the others: the family goes
+    by how many of the other four have their second number, and by whether
+    the fourth has.  Each family is 8 of the 32 words, and every word is
+    one change at most from a word of any family."""
+    others = word[0] + word[1] + word[2] + word[4]
+    if others % 2:
+        return 0 if word[3] == (others == 3) else 1
+    return 2 if word[3] == (others in (0, 4)) else 3
+
+
+def pair_lines() -> list[Ticket]:
+    """The 160 lines of 20/9/7/9 that go by rule: two whole pairs of odd
+    numbers with one number from each pair of even numbers, the words of
+    the family that goes with those two pairs (80 lines); and the same
+    lines with the two sides changed over."""
+    lines = []
+    for pairs in itertools.combinations(range(5), 2):
+        for word in itertools.product((0, 1), repeat=5):
+            if _word_family(word) == _PAIR_FAMILY[pairs]:
+                whole = [number for pair in pairs for number in (2 * pair, 2 * pair + 10)]
+                ones = [2 * pair + 1 + 10 * second for pair, second in enumerate(word)]
+                lines.append(tuple(sorted(whole + ones)))
+    turned = [tuple(sorted(_PAIR_TURN[number] for number in line)) for line in lines]
+    return sorted(set(lines) | set(turned))
+
+
+@_compiled
+def _two_away(mask, numbers, at, out):
+    """The places (in `at`) of the line itself and of every line that has
+    all but one or all but two of its numbers; returns how many."""
+    inside = np.empty(numbers, dtype=np.int64)
+    outside = np.empty(numbers, dtype=np.int64)
+    ins = outs = 0
+    for number in range(numbers):
+        if mask >> number & 1:
+            inside[ins] = 1 << number
+            ins += 1
+        else:
+            outside[outs] = 1 << number
+            outs += 1
+    count = 0
+    out[count] = at[mask]
+    count += 1
+    for i in range(ins):
+        for j in range(outs):
+            one = mask ^ inside[i] ^ outside[j]
+            out[count] = at[one]
+            count += 1
+            for i2 in range(i + 1, ins):
+                for j2 in range(j + 1, outs):
+                    out[count] = at[one ^ inside[i2] ^ outside[j2]]
+                    count += 1
+    return count
+
+
+@_compiled
+def _left_table(masks, at, numbers, reach, row_of):
+    """For every line, the rows (combinations still uncovered, numbered by
+    row_of, -1 for the others) it covers: one array, and where each line's
+    part of it starts."""
+    near = np.empty(reach, dtype=np.int32)
+    starts = np.zeros(masks.size + 1, dtype=np.int64)
+    for line in range(masks.size):
+        count = _two_away(masks[line], numbers, at, near)
+        rows = 0
+        for j in range(count):
+            if row_of[near[j]] >= 0:
+                rows += 1
+        starts[line + 1] = starts[line] + rows
+    flat = np.empty(starts[masks.size], dtype=np.int32)
+    for line in range(masks.size):
+        count = _two_away(masks[line], numbers, at, near)
+        place = starts[line]
+        for j in range(count):
+            if row_of[near[j]] >= 0:
+                flat[place] = row_of[near[j]]
+                place += 1
+    return starts, flat
+
+
+@_compiled
+def _greedy_rows(starts, flat, rows, most):
+    """Lines taken one at a time, always the one that covers most of the
+    rows still uncovered, until `most` are taken or nothing is uncovered."""
+    left = np.ones(rows, dtype=np.bool_)
+    uncovered = rows
+    taken = np.empty(most, dtype=np.int32)
+    count = 0
+    lines = starts.size - 1
+    while count < most and uncovered > 0:
+        best, gain = -1, 0
+        for line in range(lines):
+            if starts[line + 1] - starts[line] <= gain:
+                continue
+            mine = 0
+            for j in range(starts[line], starts[line + 1]):
+                if left[flat[j]]:
+                    mine += 1
+            if mine > gain:
+                best, gain = line, mine
+        for j in range(starts[best], starts[best + 1]):
+            if left[flat[j]]:
+                left[flat[j]] = False
+                uncovered -= 1
+        taken[count] = best
+        count += 1
+    return taken[:count]
+
+
+@_compiled
+def _rest_moves(starts, flat, back_starts, back, chosen, taken, covering, unc, unc_at, state, hot, cold, moves):
+    """Swap one of the lines held for one that covers a row still uncovered,
+    `moves` times or until nothing is uncovered, the temperature falling
+    from hot to cold.  state: [rows uncovered]."""
+    held = chosen.size
+    uncovered = state[0]
+    ratio = (cold / hot) ** (1.0 / moves)
+    temperature = hot
+    for _ in range(moves):
+        if uncovered == 0:
+            break
+        temperature *= ratio
+        row = unc[np.random.randint(uncovered)]
+        new = back[back_starts[row] + np.random.randint(back_starts[row + 1] - back_starts[row])]
+        if taken[new]:
+            continue
+        spot = np.random.randint(held)
+        old = chosen[spot]
+        gain = 0
+        for j in range(starts[new], starts[new + 1]):
+            if covering[flat[j]] == 0:
+                gain += 1
+            covering[flat[j]] += 1
+        loss = 0
+        for j in range(starts[old], starts[old + 1]):
+            if covering[flat[j]] == 1:
+                loss += 1
+        delta = loss - gain
+        if delta > 0 and np.random.random() >= np.exp(-delta / temperature):
+            for j in range(starts[new], starts[new + 1]):
+                covering[flat[j]] -= 1
+            continue
+        for j in range(starts[new], starts[new + 1]):
+            row = flat[j]
+            if covering[row] == 1:
+                place = unc_at[row]
+                uncovered -= 1
+                last = unc[uncovered]
+                unc[place] = last
+                unc_at[last] = place
+                unc_at[row] = -1
+        for j in range(starts[old], starts[old + 1]):
+            row = flat[j]
+            covering[row] -= 1
+            if covering[row] == 0:
+                unc[uncovered] = row
+                unc_at[row] = uncovered
+                uncovered += 1
+        taken[old] = False
+        taken[new] = True
+        chosen[spot] = new
+    state[0] = uncovered
+
+
+@_compiled
+def _put_in(line, masks, at, numbers, covering, unc, unc_at, uncovered, near):
+    count = _two_away(masks[line], numbers, at, near)
+    for j in range(count):
+        draw = near[j]
+        if covering[draw] == 0:
+            place = unc_at[draw]
+            uncovered -= 1
+            last = unc[uncovered]
+            unc[place] = last
+            unc_at[last] = place
+            unc_at[draw] = -1
+        covering[draw] += 1
+    return uncovered
+
+
+@_compiled
+def _take_out(line, masks, at, numbers, covering, unc, unc_at, uncovered, near):
+    count = _two_away(masks[line], numbers, at, near)
+    for j in range(count):
+        draw = near[j]
+        covering[draw] -= 1
+        if covering[draw] == 0:
+            unc[uncovered] = draw
+            unc_at[draw] = uncovered
+            uncovered += 1
+    return uncovered
+
+
+@_compiled
+def _trade_moves(masks, at, numbers, reach, chosen, covering, unc, unc_at, state, temperature, moves):
+    """Swap one of the lines held for a line that covers a combination
+    still uncovered, `moves` times or until nothing is uncovered.  Any line
+    may come in.  state: [combinations uncovered]."""
+    held = chosen.size
+    uncovered = state[0]
+    near = np.empty(reach, dtype=np.int32)
+    other = np.empty(reach, dtype=np.int32)
+    for _ in range(moves):
+        if uncovered == 0:
+            break
+        draw = unc[np.random.randint(uncovered)]
+        count = _two_away(masks[draw], numbers, at, near)
+        new = near[np.random.randint(count)]
+        spot = np.random.randint(held)
+        old = chosen[spot]
+        if new == old:
+            continue
+        before = uncovered
+        uncovered = _take_out(old, masks, at, numbers, covering, unc, unc_at, uncovered, other)
+        uncovered = _put_in(new, masks, at, numbers, covering, unc, unc_at, uncovered, other)
+        delta = uncovered - before
+        if delta > 0 and np.random.random() >= np.exp(-delta / temperature):
+            uncovered = _take_out(new, masks, at, numbers, covering, unc, unc_at, uncovered, other)
+            uncovered = _put_in(old, masks, at, numbers, covering, unc, unc_at, uncovered, other)
+            continue
+        chosen[spot] = new
+    state[0] = uncovered
+
+
+class _TwoAway:
+    """Every line of a wheel where a line is as long as what is picked and
+    two numbers may be missed: what a line covers is the line itself and
+    the lines one or two numbers away."""
+
+    def __init__(self, pool: int, pick: int) -> None:
+        self.pool = pool
+        self.masks = np.fromiter(
+            (_mask(line) for line in itertools.combinations(range(pool), pick)),
+            dtype=np.int64, count=comb(pool, pick),
+        )
+        self.at = np.full(1 << pool, -1, dtype=np.int32)
+        self.at[self.masks] = np.arange(self.masks.size, dtype=np.int32)
+        self.reach = 1 + pick * (pool - pick) + comb(pick, 2) * comb(pool - pick, 2)
+
+    def places(self, lines: Sequence[Ticket]) -> np.ndarray:
+        return self.at[[_mask(line) for line in lines]]
+
+    def tickets(self, places: Sequence[int]) -> list[Ticket]:
+        return sorted(
+            tuple(n for n in range(self.pool) if int(self.masks[place]) >> n & 1)
+            for place in places
+        )
+
+    def covering(self, places: Sequence[int]) -> np.ndarray:
+        """How many of the lines cover each combination."""
+        covering = np.zeros(self.masks.size, dtype=np.int32)
+        near = np.empty(self.reach, dtype=np.int32)
+        for place in places:
+            count = _two_away(self.masks[place], self.pool, self.at, near)
+            covering[near[:count]] += 1
+        return covering
+
+    def needed(self, places: Sequence[int]) -> list[int]:
+        """The lines without those that cover nothing alone, taken out one
+        at a time, the first such line first."""
+        places = list(places)
+        covering = self.covering(places)
+        near = np.empty(self.reach, dtype=np.int32)
+        at = 0
+        while at < len(places):
+            count = _two_away(self.masks[places[at]], self.pool, self.at, near)
+            if (covering[near[:count]] > 1).all():
+                covering[near[:count]] -= 1
+                del places[at]
+            else:
+                at += 1
+        return places
+
+
+def _open_list(covering: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
+    """The rows nothing covers, the place of each row in that list (-1 when
+    covered), and how many there are."""
+    missing = np.flatnonzero(covering == 0).astype(np.int32)
+    unc = np.zeros(covering.size, dtype=np.int32)
+    unc[:missing.size] = missing
+    unc_at = np.full(covering.size, -1, dtype=np.int32)
+    unc_at[missing] = np.arange(missing.size, dtype=np.int32)
+    return unc, unc_at, int(missing.size)
+
+
+def _at_once(jobs: int, job: Callable[[int], Optional[np.ndarray]]) -> list[Optional[np.ndarray]]:
+    """What each of the jobs gives, run at once."""
+    with ThreadPoolExecutor(jobs) as threads:
+        running = [threads.submit(job, at) for at in range(jobs)]
+        while wait(running, timeout=0.5).not_done:
+            pass                         # in short waits, so that Ctrl+C is noticed
+        return [done.result() for done in running]
+
+
+def _rest_of(
+    lines: _TwoAway, fixed: Sequence[int], seconds: float, seed: int, cancel: CancelCheck
+) -> Optional[list[int]]:
+    """The fewest lines found to cover what the fixed lines leave; at worst
+    the lines that covering greedily takes.  None if cancelled.  Each search
+    holds a number of lines (see PAIR_REST), starting from those that
+    covering greedily takes first, and swaps them while the temperature
+    falls.  Seeded and counted, so the same seed gives the same lines."""
+    covered = lines.covering(fixed) > 0
+    row_of = np.full(covered.size, -1, dtype=np.int32)
+    rows = int((~covered).sum())
+    if rows == 0:
+        return []
+    row_of[~covered] = np.arange(rows, dtype=np.int32)
+    starts, flat = _left_table(lines.masks, lines.at, lines.pool, lines.reach, row_of)
+    back_starts, back = _reversed(starts, flat, rows)
+    greedy = _greedy_rows(starts, flat, rows, lines.masks.size)
+    moves = max(1, int(seconds * PAIR_REST_MOVES_PER_SECOND / PAIR_REST_STRETCHES))
+    count = polish_workers()
+
+    def job(at: int) -> Optional[np.ndarray]:
+        held = min(PAIR_REST[at % len(PAIR_REST)], greedy.size)
+        chosen = greedy[:held].copy()
+        taken = np.zeros(lines.masks.size, dtype=np.bool_)
+        taken[chosen] = True
+        covering = np.zeros(rows, dtype=np.int32)
+        for line in chosen:
+            covering[flat[starts[line]:starts[line + 1]]] += 1
+        unc, unc_at, uncovered = _open_list(covering)
+        state = np.array([uncovered], dtype=np.int64)
+        _seed((seed * 1_000_003 + 86_243 * (at + 1)) % 2**31)
+        hot, cold = PAIR_REST_HEAT
+        for stretch in range(PAIR_REST_STRETCHES):
+            if cancel() or state[0] == 0:
+                break
+            _rest_moves(
+                starts, flat, back_starts, back, chosen, taken, covering, unc, unc_at, state,
+                hot * (cold / hot) ** (stretch / PAIR_REST_STRETCHES),
+                hot * (cold / hot) ** ((stretch + 1) / PAIR_REST_STRETCHES), moves,
+            )
+        return chosen if state[0] == 0 else None
+
+    found = [chosen for chosen in _at_once(count, job) if chosen is not None]
+    if cancel():
+        return None
+    return [int(line) for line in min(found + [greedy], key=len)]
+
+
+def _one_fewer(
+    lines: _TwoAway, wheel: Sequence[int], seconds: float, seed: int, cancel: CancelCheck
+) -> Optional[list[int]]:
+    """A complete wheel of one line fewer, or None if no search finds one.
+    Each search takes a line of its own choosing out and swaps the others,
+    one at a time, for lines that cover what is uncovered; the first of
+    them (in order, not in time) to cover everything gives the wheel."""
+    wheel = np.asarray(wheel, dtype=np.int32)
+    moves = max(1, int(seconds * PAIR_TRIM_MOVES_PER_SECOND))
+    count = polish_workers()
+
+    def job(at: int) -> Optional[np.ndarray]:
+        if cancel():
+            return None
+        order = np.random.default_rng([seed, wheel.size, at]).permutation(wheel.size)
+        chosen = wheel[order[:wheel.size - 1]].copy()
+        covering = lines.covering(chosen)
+        unc, unc_at, uncovered = _open_list(covering)
+        state = np.array([uncovered], dtype=np.int64)
+        _seed((seed * 1_000_003 + 122_949_829 * (at + 1) + wheel.size) % 2**31)
+        _trade_moves(
+            lines.masks, lines.at, lines.pool, lines.reach, chosen, covering, unc, unc_at, state,
+            PAIR_TRIM_HEAT[at % len(PAIR_TRIM_HEAT)], moves,
+        )
+        return chosen if state[0] == 0 else None
+
+    found = [chosen for chosen in _at_once(count, job) if chosen is not None]
+    if not found or cancel():
+        return None
+    return [int(line) for line in found[0]]
+
+
+def pair_build(
+    parameters: tuple[int, int, int, int],
+    seconds: float = STAGE_SECONDS,
+    seed: int = SEED,
+    cancel: CancelCheck = _never_cancel,
+    found: Optional[Callable[[list[Ticket]], None]] = None,
+    note: Optional[Callable[[str], None]] = None,
+) -> Optional[list[Ticket]]:
+    """A complete wheel for 20/9/7/9 built in pairs, or None for any other
+    wheel (or where it would not run compiled, or if cancelled before there
+    is a wheel).
+
+    The numbers are ten pairs, n and n + 10: five pairs of odd numbers and
+    five of even.  160 lines go by rule (see pair_lines) and leave about one
+    combination in fifteen uncovered; the lines for those are found by
+    swapping (see _rest_of), which gives a wheel of 223 or so.  Lines are
+    then taken out one at a time (see _one_fewer) until no search can do
+    without another.  That is how the smallest wheel known, of 217 lines,
+    is made up: 150 of its lines are among the 160."""
+    if tuple(parameters) != PAIR_WHEEL or not kernel.available:
+        return None
+    say = note or (lambda text: None)
+    pool, pick, guarantee, picked = parameters
+    lines = _TwoAway(pool, pick)
+    fixed = [int(place) for place in lines.places(pair_lines())]
+    say(f"Pairs n and n + {pool // 2}: {len(fixed)} lines go by rule; finding the rest")
+    rest = _rest_of(lines, fixed, seconds, seed, cancel)
+    if rest is None:
+        return None
+    wheel = lines.needed(fixed + rest)
+    if not (lines.covering(wheel) > 0).all():
+        return None
+    say(f"Pairs n and n + {pool // 2}: {len(wheel)} lines; taking lines out one at a time")
+    if found:
+        found(lines.tickets(wheel))
+    while not cancel():
+        fewer = _one_fewer(lines, wheel, seconds, seed, cancel)
+        if fewer is None:
+            break
+        wheel = lines.needed(fewer)
+        say(f"Pairs n and n + {pool // 2}: {len(wheel)} lines")
+        if found:
+            found(lines.tickets(wheel))
+    return lines.tickets(wheel)
+
+
+# ------------------------------------------------- rebuilding a reference wheel
+
+# A wheel found elsewhere is often nearly symmetric: some change of places of
+# the numbers sends most of its lines to lines of the wheel.  It is then
+# rebuilt: made wholly symmetric (which adds lines), annealed among the wheels
+# with that symmetry, and the symmetry relaxed again.
+
+# A change of places counts as a near symmetry if it sends all but this share
+# of the lines to lines of the wheel.
+REBUILD_MISSED = 0.15
+# The symmetries kept together may change places in at most this many ways,
+# and may make the wheel at most this many times as large.
+REBUILD_ORDER = 16
+REBUILD_GROWTH = 1.3
+# At most this many symmetries are kept, and this many of the best found are
+# looked at, and combined with each other, on the way.
+REBUILD_GENERATORS = 3
+REBUILD_BEST = 40
+REBUILD_ROUNDS = 3
+# The rebuilt wheel starts close to a good one, so it is annealed cool.
+REBUILD_HEAT = (0.1, 0.03)
+# Every stage is annealed this many times at once, seeded apart; the smallest
+# wheel is kept (the first of them, so that a seed gives the same wheel).
+REBUILD_WORKERS = 4
+
+
+def _line_masks(wheel: Sequence[Ticket]) -> np.ndarray:
+    return np.array(sorted({_mask(ticket) for ticket in wheel}), dtype=np.int64)
+
+
+def _moved_masks(pool: int, permutation: Sequence[int], masks: np.ndarray) -> np.ndarray:
+    """The lines, as masks, with every number moved to its new place."""
+    moved = np.zeros_like(masks)
+    for number in range(pool):
+        moved |= ((masks >> number) & 1) << int(permutation[number])
+    return moved
+
+
+def _ways(generators: Sequence[Permutation], most: int) -> Optional[set[Permutation]]:
+    """Every change of places the generators make between them; None if
+    there are more than `most`."""
+    start = tuple(range(len(generators[0])))
+    ways = {start}
+    waiting = [start]
+    while waiting:
+        way = waiting.pop()
+        for generator in generators:
+            further = tuple(generator[number] for number in way)
+            if further not in ways:
+                if len(ways) == most:
+                    return None
+                ways.add(further)
+                waiting.append(further)
+    return ways
+
+
+def near_symmetries(pool: int, wheel: Sequence[Ticket]) -> list[tuple[int, Permutation]]:
+    """Changes of places of the numbers that send most lines of the wheel to
+    lines of the wheel: (lines not sent to a line, the change), fewest lines
+    missed first.  Leaving every number where it is is not among them.
+
+    They are looked for where the pairs of numbers point: a symmetry sends
+    two numbers that share many lines to two that share as many.  From every
+    swap of two numbers the places are changed while that agreement gets
+    better, then while more lines are kept, and what is found is combined.
+    """
+    masks = _line_masks(wheel)
+    still = tuple(range(pool))
+
+    def missed(permutation: Sequence[int]) -> int:
+        return int(masks.size - np.isin(_moved_masks(pool, permutation, masks), masks).sum())
+
+    on = ((masks[:, None] >> np.arange(pool)) & 1).astype(np.int64)
+    together = (on.T @ on).astype(np.float64)
+    np.fill_diagonal(together, 0.0)
+    together -= together.sum() / max(1, pool * (pool - 1))
+    np.fill_diagonal(together, 0.0)
+
+    def agreement(permutation: np.ndarray) -> float:
+        return float((together * together[np.ix_(permutation, permutation)]).sum())
+
+    seen: dict[Permutation, int] = {}
+    # Two starts for every two numbers: their swap, and the numbers in an
+    # order of chance (always the same) with the first sent to the second.
+    chance = np.random.default_rng(pool)
+    for first, second, swap in itertools.product(range(pool), range(pool), (True, False)):
+        if first == second or (swap and first > second):
+            continue
+        if True:
+            if swap:
+                permutation = np.arange(pool)
+                permutation[first], permutation[second] = second, first
+            else:
+                permutation = chance.permutation(pool)
+                held = int(np.flatnonzero(permutation == second)[0])
+                permutation[held], permutation[first] = permutation[first], second
+            value = agreement(permutation)
+            better = True
+            while better:
+                better = False
+                for one in range(pool):
+                    for other in range(one + 1, pool):
+                        if first in (one, other):
+                            continue             # first stays moved: not back to nothing
+                        permutation[one], permutation[other] = permutation[other], permutation[one]
+                        changed = agreement(permutation)
+                        if changed > value + 1e-9:
+                            value, better = changed, True
+                        else:
+                            permutation[one], permutation[other] = (
+                                permutation[other], permutation[one])
+            key = tuple(int(number) for number in permutation)
+            if key != still and key not in seen:
+                seen[key] = missed(key)
+
+    def best() -> list[Permutation]:
+        return [key for key, _ in sorted(seen.items(), key=lambda item: (item[1], item[0]))][:REBUILD_BEST]
+
+    for key in best():
+        permutation = np.array(key)
+        value = seen[key]
+        better = True
+        while better:
+            better = False
+            for one in range(pool):
+                for other in range(one + 1, pool):
+                    permutation[one], permutation[other] = permutation[other], permutation[one]
+                    changed = missed(permutation) if tuple(permutation) != still else value
+                    if changed < value:
+                        value, better = changed, True
+                    else:
+                        permutation[one], permutation[other] = permutation[other], permutation[one]
+        seen.setdefault(tuple(int(number) for number in permutation), value)
+    for _ in range(REBUILD_ROUNDS):
+        top = best()
+        for one in top:
+            for other in top:
+                both = tuple(one[number] for number in other)
+                if both != still and both not in seen:
+                    seen[both] = missed(both)
+    return sorted(((value, key) for key, value in seen.items()))
+
+
+def rebuild_symmetry(pool: int, wheel: Sequence[Ticket]) -> tuple[list[Permutation], list[Ticket]]:
+    """The near symmetries of the wheel worth rebuilding it with, and the
+    wheel made wholly symmetric under them: ([], the wheel) if it has none.
+    The symmetries that miss fewest lines are taken first, as long as they
+    stay within REBUILD_ORDER and REBUILD_GROWTH together."""
+    masks = _line_masks(wheel)
+    generators: list[Permutation] = []
+    ways: set[Permutation] = {tuple(range(pool))}
+    grown = masks
+    for lines_missed, permutation in near_symmetries(pool, wheel):
+        if lines_missed > REBUILD_MISSED * masks.size or len(generators) == REBUILD_GENERATORS:
+            break
+        if permutation in ways:
+            continue
+        more = _ways(generators + [permutation], REBUILD_ORDER)
+        if more is None:
+            continue
+        larger = np.unique(np.concatenate([_moved_masks(pool, way, masks) for way in sorted(more)]))
+        if larger.size > REBUILD_GROWTH * masks.size:
+            continue
+        generators.append(permutation)
+        ways, grown = more, larger
+    lines = sorted(
+        tuple(number for number in range(pool) if mask >> number & 1) for mask in grown.tolist()
+    )
+    return generators, lines
+
+
+def rebuild_wheel(
+    parameters: tuple[int, int, int, int],
+    wheel: Sequence[Ticket],
+    seconds: float = STAGE_SECONDS,
+    seed: int = SEED,
+    cancel: CancelCheck = _never_cancel,
+    note: Optional[Callable[[str], None]] = None,
+) -> Optional[list[Ticket]]:
+    """Rebuild a complete wheel by way of its near symmetries; None if it
+    has none, or is too large for this.
+
+    The wheel is made wholly symmetric and annealed among the wheels with
+    all of its near symmetries, then with all but one of them, and so on down
+    to one, every stage starting from the smallest wheel of the stage before
+    and taking `seconds`, several times at once (REBUILD_WORKERS).  The
+    smallest wheel met is returned.  It can be
+    larger than the wheel given: it is another wheel, and one that the lines
+    can often be taken out of where they could not be taken out of the first.
+    The same seed gives the same wheel every time.
+    """
+    say = note or (lambda text: None)
+    pool = parameters[0]
+    generators, start = rebuild_symmetry(pool, wheel)
+    if not generators:
+        say("The wheel has no near symmetry to rebuild it with")
+        return None
+    say(f"Rebuilding with {_counted(len(generators), 'one near symmetry', 'near symmetries')}: "
+        f"{len(start)} lines when made symmetric")
+    best: list[list[Ticket]] = [list(start)]
+    stage = list(start)
+    turn = 0
+    for kept in range(len(generators), 0, -1):
+        reached: list[list[Ticket]] = []
+        for some in itertools.combinations(generators, kept):
+            if cancel():
+                break
+            turn += 1
+            try:
+                search = OrbitSearch(parameters, tuple(some), False)
+            except EngineError:
+                say("A stage is passed over: it is too large (see --symmetric-pairs)")
+                continue
+            searches = [search] + [search.twin() for _ in range(REBUILD_WORKERS - 1)]
+
+            def job(at: int, turn: int = turn) -> Optional[list[Ticket]]:
+                mine = searches[at]
+                _seed((seed * 1_000_003 + 7_919 * turn + at) % 2**31)
+                mine.start_from(stage)
+                mine.run(seconds, REBUILD_HEAT, SWEEPS_PER_STAGE, cancel)
+                return mine.wheel() if mine.best_lines < NO_WHEEL else None
+
+            with ThreadPoolExecutor(REBUILD_WORKERS) as threads:
+                jobs = [threads.submit(job, at) for at in range(REBUILD_WORKERS)]
+                while wait(jobs, timeout=0.5).not_done:
+                    pass                         # in short waits, so that Ctrl+C is noticed
+                reached.extend(wheel for wheel in (done.result() for done in jobs) if wheel)
+        if not reached:
+            break
+        stage = min(reached, key=len)
+        say(f"With {_counted(kept, 'one near symmetry', 'near symmetries')}: {len(stage)} lines")
+        if len(stage) < len(best[0]):
+            best[0] = stage
+    if count_uncovered(*parameters, best[0]):
+        return None
+    return best[0]
+
+
 def symmetric_build(
     parameters: tuple[int, int, int, int],
     seconds: float = STAGE_SECONDS,
@@ -1269,9 +1956,9 @@ def symmetric_build(
     note: Optional[Callable[[str], None]] = None,
 ) -> list[Ticket]:
     """Build a complete wheel by way of a symmetric one, and where it can
-    be, from the halves of a grid (see half_build) and in blocks (see
-    block_build) as well; the smallest wheel is returned, the symmetric one
-    if it is as small as any.
+    be, from the halves of a grid (see half_build), in blocks (see
+    block_build) and in pairs (see pair_build) as well; the smallest wheel
+    is returned, the symmetric one if it is as small as any.
 
     The same seed gives the same wheel every time, however long the machine
     takes over it (unless it is cancelled part of the way).  found(wheel) is
@@ -1289,6 +1976,9 @@ def symmetric_build(
         built = blocks
         if found:
             found(list(built))
+    pairs = pair_build(parameters, seconds, seed, cancel, found if built is None else None, note)
+    if pairs is not None and (built is None or len(pairs) < len(built)):
+        built = pairs
 
     def smaller(wheel: list[Ticket]) -> None:
         if found and (built is None or len(wheel) < len(built)):

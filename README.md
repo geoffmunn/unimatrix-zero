@@ -340,6 +340,70 @@ after being stopped, but the smallest complete wheel it had found is kept (also
 if it is the full search that is stopped), and running the command again
 finishes with that wheel.
 
+### Joining two saved wheels
+
+A wheel can be built from two wheels already saved, both of one number fewer:
+
+    python -m covermaster 21 10 9 10 --join --optimise
+
+Every draw without the highest number (21 here) is a draw of the 20/10/9/10
+wheel, and every draw with it is a draw of the 20/9/8/9 wheel and the number 21.
+So the lines of the first, and the lines of the second with 21 added to each,
+make a complete 21/10/9/10 wheel: the saved wheels of 3074 and 2903 lines give
+5977. Nothing is searched for in the join itself, and the smallest wheel saved
+for each part is the one used. If a part is not saved, the command says which
+to build and stops.
+
+The two parts overlap, so `--optimise` usually finds a good deal to take out
+of a joined wheel: from 5977 lines it reaches about 5905 with the default
+settings, where the symmetric build and full search give 6709.
+`--join` builds a new wheel only (use `--overwrite` if one is saved), and cannot
+be given with `--symmetric` or `--reference`.
+
+### Starting from a reference wheel
+
+Where a smaller wheel is known than the tool builds, it can be used as the
+starting point. Put its lines, one to a row, in a file named like a saved wheel
+in the `reference` directory inside the results directory, for example
+`results/reference/21,10,09,10=5925.txt`, and run:
+
+    python -m covermaster 21 10 9 10 --reference --optimise
+
+The reference wheel stands in for a build. It is first rebuilt by way of its
+near symmetries, if it has any (below), and `--optimise` then looks for a
+smaller wheel as it does from any saved wheel. A smaller wheel is saved in the
+results directory under its line count, with a note of the reference it
+started from; if none is found, nothing is saved. The reference file is never
+changed. If a wheel at least as small as the reference is already saved for
+these numbers, that wheel is the better start and `--reference` says so: run
+`--optimise` on its own. `--reference` cannot be given with `--join` or
+`--symmetric`.
+
+**Rebuilding.** A wheel found elsewhere is often nearly symmetric: some change
+of places of the numbers sends most of its lines to lines of the wheel. The
+tool looks for such changes (those that miss at most 15% of the lines), keeps
+up to three that go together, and rebuilds the wheel with them:
+
+1. the wheel is made wholly symmetric, which adds lines (at most 30% more);
+2. it is annealed, cool, among the wheels with all of those symmetries;
+3. the symmetries are relaxed: the same again with all but one of them, and so
+   on down to one, each stage starting from the smallest wheel of the last.
+
+Each stage takes `--symmetric-seconds` (four seeded searches at once), and
+`--seed` and `--symmetric-pairs` apply as they do to `--symmetric`; a stage that
+needs more pairs than allowed is passed over and says so. The 217-line
+reference for 20/9/7/9 has three near symmetries (they miss 7, 13 and 19 of its
+lines) and is 258 lines when made symmetric; rebuilt with the default seed and
+`--symmetric-pairs 400` it goes 224, 222 and 218 lines by stage, and `--optimise`
+then takes it to 217: a different wheel of the same size as the reference.
+
+The rebuilt wheel is a different wheel and can be larger than the reference.
+That is the point of it: `--optimise` can often take lines out of a rebuilt
+wheel where it finds nothing to take out of the reference. Whatever is reached
+is saved only if it is smaller than the reference. A reference with no near
+symmetry (21/10/9/10 and 30/10/8/10 have none) is left as it is, and
+`--no-rebuild` leaves any reference as it is.
+
 ### Long builds
 
 While a wheel is being built, the lines found so far are saved about once a
