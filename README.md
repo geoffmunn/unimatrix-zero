@@ -1,10 +1,15 @@
 # Unimatrix Zero 1.0.0
 
-A Python/Tk tool for building and testing lottery wheels (covering designs). It
-began as a port of `CoverMaster.exe` 0.55.2.0 and has since been changed so heavily that it is a product of  
-its own: the wording follows the wheel terms below, large wheels are much  
-faster, wheels can be built from the command line, and the symmetric, joined  
-and reference builds are new.
+A Python/Tk tool for building and testing lottery wheels (covering designs). 
+
+Originally it was entirely hand-written scripts in Python, based off a much older VB6 program I wrote.
+
+Then I ported `CoverMaster.exe` 0.55.2.0 and it has since been changed so heavily that it is a product of  
+its own: the wording follows the wheel terms below, large wheels are much faster, wheels can be built from the command line, and the symmetric, joined and reference builds are new.
+
+AI has been extensively used to make rapid changes that I would have been unable to do by hand. In particular, Fable 5.2 has been the main LLM behind these changes.
+
+You are welcome to take this project and extend or improve it - AI contributions are welcome as long as it doesn't degrade the existing results.
 
 ## Running
 
