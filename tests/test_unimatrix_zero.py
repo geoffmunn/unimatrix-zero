@@ -9,24 +9,24 @@ from math import comb
 import numpy as np
 import pytest
 
-import covermaster
-import covermaster.engine as engine_module
-import covermaster.report as report_module
-import covermaster.symmetric as symmetric_module
-from covermaster import cli
-from covermaster.anneal import anneal, drop_unneeded_lines, shrink
-from covermaster.cover import Cover, CoverError, parse_cover_text
-from covermaster.engine import (
+import unimatrix_zero
+import unimatrix_zero.engine as engine_module
+import unimatrix_zero.report as report_module
+import unimatrix_zero.symmetric as symmetric_module
+from unimatrix_zero import cli
+from unimatrix_zero.anneal import anneal, drop_unneeded_lines, shrink
+from unimatrix_zero.cover import Cover, CoverError, parse_cover_text
+from unimatrix_zero.engine import (
     CoverageEngine,
     EngineError,
     count_uncovered,
     count_uncovered_streaming,
     lex_batches,
 )
-from covermaster.symmetric import (
+from unimatrix_zero.symmetric import (
     OrbitSearch, layouts, polish_wheel, subset_orbits, symmetric_build,
 )
-from covermaster.generator import (
+from unimatrix_zero.generator import (
     METHOD_TIMED_RANDOM,
     STOP_AT_EITHER,
     STOP_AT_MAX_TICKETS,
@@ -429,7 +429,7 @@ def test_result_file_matches_the_earlier_layout():
         return [row for row in result.splitlines() if not row.startswith(("Version:", "Time taken:"))]
 
     assert without_run_details(text) == without_run_details(example)
-    assert f"Version: {covermaster.__version__}" in text.splitlines()
+    assert f"Version: {unimatrix_zero.__version__}" in text.splitlines()
     assert text.endswith("Time taken: 1.5 seconds")
 
 
@@ -612,7 +612,7 @@ def test_annealing_repairs_a_wheel_with_a_line_removed():
 
 def test_aimed_changes_keep_lines_valid_and_repair_a_wheel(monkeypatch):
     # Every change aimed at an uncovered combination, none random.
-    import covermaster.anneal as anneal_module
+    import unimatrix_zero.anneal as anneal_module
     monkeypatch.setattr(anneal_module, "AIMED_SHARE", 1.0)
     parameters = (12, 6, 3, 4)
     tickets: list = []
@@ -625,7 +625,7 @@ def test_aimed_changes_keep_lines_valid_and_repair_a_wheel(monkeypatch):
 
 
 def test_annealing_without_compiled_loops_repairs_a_wheel(monkeypatch):
-    import covermaster.anneal as anneal_module
+    import unimatrix_zero.anneal as anneal_module
     monkeypatch.setattr(anneal_module, "USE_KERNEL", False)
     parameters = (12, 6, 3, 4)
     tickets: list = []
@@ -637,10 +637,10 @@ def test_annealing_without_compiled_loops_repairs_a_wheel(monkeypatch):
 
 def test_compiled_changes_keep_the_counts_right():
     # After many changes the cover counts must match a recount from the lines.
-    from covermaster import kernel
+    from unimatrix_zero import kernel
     if not kernel.available:
         pytest.skip("numba is not installed")
-    import covermaster.anneal as anneal_module
+    import unimatrix_zero.anneal as anneal_module
     for parameters in [(12, 6, 3, 5), (11, 5, 4, 4), (9, 4, 2, 3), (10, 6, 6, 8)]:
         pool, pick, match, hits = parameters
         rng = np.random.default_rng(7)
@@ -665,7 +665,7 @@ def test_compiled_changes_keep_the_counts_right():
 
 
 def test_shrink_takes_out_several_lines_at_a_time(monkeypatch):
-    import covermaster.anneal as anneal_module
+    import unimatrix_zero.anneal as anneal_module
     parameters = (10, 6, 4, 4)
     wheel = [tuple(range(6))] * 40                      # stands in for a wheel; anneal is replaced
     attempts = []
@@ -728,8 +728,8 @@ def test_durations_can_be_read_back():
 
 @pytest.mark.parametrize("compiled", [True, False])
 def test_rearranging_leaves_locked_lines_alone_and_keeps_the_best(monkeypatch, compiled):
-    import covermaster.anneal as anneal_module
-    from covermaster import kernel
+    import unimatrix_zero.anneal as anneal_module
+    from unimatrix_zero import kernel
     if compiled and not kernel.available:
         pytest.skip("numba is not installed")
     monkeypatch.setattr(anneal_module, "USE_KERNEL", compiled)
@@ -769,7 +769,7 @@ def test_window_optimizer_completes_a_wheel_then_makes_it_smaller(monkeypatch):
     tickets = full[:-1]                                # one line short of complete
     locked = [index == 0 for index in range(len(tickets))]
     events: list = []
-    monkeypatch.setattr("covermaster.generator.FAILURES_ALLOWED", 1)
+    monkeypatch.setattr("unimatrix_zero.generator.FAILURES_ALLOWED", 1)
     optimize_wheel(parameters, tickets, locked, 2.0, collect(events), lambda: False, np.random.default_rng(1))
     wheels = [event for event in events if event[0] == "wheel"]
     statuses = [event[1] for event in events if event[0] == "status"]
@@ -786,7 +786,7 @@ def test_window_optimizer_refuses_a_fully_locked_wheel():
 
 
 def test_shrink_ends_after_the_failures_allowed(monkeypatch):
-    import covermaster.anneal as anneal_module
+    import unimatrix_zero.anneal as anneal_module
     wheel = [tuple(range(6))] * 30                      # stands in for a wheel; anneal is replaced
     attempts = []
 
@@ -1481,7 +1481,7 @@ def test_symmetric_falls_back_to_full_search_when_the_wheel_is_too_large(tmp_pat
 
 
 def test_export_writes_only_the_lines_beside_the_results_file(tmp_path, capsys):
-    from covermaster import export
+    from unimatrix_zero import export
 
     assert cli.main(["9", "4", "2", "3", "--results", str(tmp_path)]) == 0
     saved = cli.saved_wheel_path(str(tmp_path), (9, 4, 3, 2))

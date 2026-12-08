@@ -1,4 +1,4 @@
-"""Coverage engine for the CoverMaster port.
+"""Coverage engine of Unimatrix Zero.
 
 A cover (lottery wheel) has four parameters:
 
@@ -74,7 +74,7 @@ UPDATE_COST_FACTOR = 12 * min(SCORE_THREADS, 4)
 # Whole-array passes a search makes over the scores besides any scoring.
 SEARCH_PASSES = 8
 
-ALLOCATION_ERROR = "This wheel is too large: it needs more memory than CoverMaster allows."
+ALLOCATION_ERROR = "This wheel is too large: it needs more memory than Unimatrix Zero allows."
 
 CancelCheck = Callable[[], bool]
 

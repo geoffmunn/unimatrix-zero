@@ -1,23 +1,26 @@
-# CoverMaster (Python version) 1.0.0
+# Unimatrix Zero 1.0.0
 
 A Python/Tk tool for building and testing lottery wheels (covering designs). It
 began as a port of `CoverMaster.exe` 0.55.2.0, written from the decompiled source
-in `decompiled.c`, and has since moved away from a strict copy: the wording
-follows the wheel terms below, large wheels are much faster, and wheels can be
-built from the command line.
+in `decompiled.c`, and has since been changed so heavily that it is a product of
+its own: the wording follows the wheel terms below, large wheels are much
+faster, wheels can be built from the command line, and the symmetric, joined
+and reference builds are new. The original `CoverMaster.exe` is kept in this
+repository, unchanged, for comparison; it is not needed to run Unimatrix Zero.
+Wheels can still be opened and saved in its `.cov` format.
 
 ## Running
 
     pip install -r requirements.txt     # numpy and numba; Tk ships with Python
-    python -m covermaster               # opens the window
+    python -m unimatrix_zero               # opens the window
 
 Tests: `python -m pytest tests`
 
 ### Command line
 
-    python -m covermaster RANGE LINE_LENGTH GUARANTEE PICKED [--symmetric] [--optimise]
+    python -m unimatrix_zero RANGE LINE_LENGTH GUARANTEE PICKED [--symmetric] [--optimise]
 
-For example `python -m covermaster 10 6 4 4 --optimise`. The wheel is built with
+For example `python -m unimatrix_zero 10 6 4 4 --optimise`. The wheel is built with
 full search and saved in `results`, in the same layout as the earlier Unimatrix
 Zero results: a header, one numbered line per wheel line with the cover reached
 so far, the line count and the time taken (in hours, minutes and seconds).
@@ -51,7 +54,7 @@ those numbers.
 For 20/10/9/10, and any wheel where Range is twice Line length and twice
 Picked, `--symmetric` on its own is the command to use:
 
-    python -m covermaster 20 10 9 10 --symmetric
+    python -m unimatrix_zero 20 10 9 10 --symmetric
 
 It gives 3076 lines, the same 3076 every time. `--optimise` is not needed with
 it: it works a line at a time and has found nothing smaller on a wheel built
@@ -63,8 +66,8 @@ being built.
 The same command gives the smallest wheels known for 20/10/8/10 and 20/10/7/10,
 192 and 30 lines, the same wheel every time:
 
-    python -m covermaster 20 10 8 10 --symmetric
-    python -m covermaster 20 10 7 10 --symmetric
+    python -m unimatrix_zero 20 10 8 10 --symmetric
+    python -m unimatrix_zero 20 10 7 10 --symmetric
 
 These two are not found by symmetry but by the two constructions that
 `--symmetric` tries first where a line and what is picked are both half of the
@@ -73,7 +76,7 @@ numbers (see Wheels that are constructed, below).
 It is also the command for 20/10/10/11, where every 11 numbers picked have to
 have a whole line among them:
 
-    python -m covermaster 20 10 10 11 --symmetric
+    python -m unimatrix_zero 20 10 10 11 --symmetric
 
 It gives 21470 lines, the same every time, 524 fewer than the 21994 that was
 the smallest known (full search gives 26212). The wheel is found by
@@ -84,8 +87,8 @@ For other wheels use `--optimise`, and add `--symmetric` to see whether a
 layout suits the numbers - it keeps the smaller of the symmetric wheel and the
 full-search one, so it costs time and never lines:
 
-    python -m covermaster 22 7 5 7 --optimise
-    python -m covermaster 22 7 5 7 --symmetric --optimise
+    python -m unimatrix_zero 22 7 5 7 --optimise
+    python -m unimatrix_zero 22 7 5 7 --symmetric --optimise
 
 What `--symmetric` does, in short (the details are under Symmetric builds):
 
@@ -329,7 +332,7 @@ relaxing, that leaves more than 60 million such pairs is passed over (a search
 that runs out of memory is passed over in the same way). On a machine with
 plenty of memory `--symmetric-pairs` raises it, in millions, at 8 bytes a pair:
 
-    python -m covermaster 30 10 9 10 --symmetric --symmetric-pairs 250
+    python -m unimatrix_zero 30 10 9 10 --symmetric --symmetric-pairs 250
 
 With 60 the symmetric build of 30/10/9/10 keeps a ring of 29 with a number
 outside, comes to 454314 lines, and is not relaxed; 250 is enough for the stage
@@ -344,7 +347,7 @@ finishes with that wheel.
 
 A wheel can be built from two wheels already saved, both of one number fewer:
 
-    python -m covermaster 21 10 9 10 --join --optimise
+    python -m unimatrix_zero 21 10 9 10 --join --optimise
 
 Every draw without the highest number (21 here) is a draw of the 20/10/9/10
 wheel, and every draw with it is a draw of the 20/9/8/9 wheel and the number 21.
@@ -367,7 +370,7 @@ starting point. Put its lines, one to a row, in a file named like a saved wheel
 in the `reference` directory inside the results directory, for example
 `results/reference/21,10,09,10=5925.txt`, and run:
 
-    python -m covermaster 21 10 9 10 --reference --optimise
+    python -m unimatrix_zero 21 10 9 10 --reference --optimise
 
 The reference wheel stands in for a build. It is first rebuilt by way of its
 near symmetries, if it has any (below), and `--optimise` then looks for a
@@ -418,7 +421,7 @@ can differ, because the optimizer is random.
 
 A new wheel gets a coverage report below its lines, and `--report` adds one to a
 wheel saved earlier (including files from the old generator), for example
-`python -m covermaster 10 6 4 4 --report`. The report re-checks the wheel from
+`python -m unimatrix_zero 10 6 4 4 --report`. The report re-checks the wheel from
 its saved lines, independently of the generator:
 
 - whether the guarantee is met, and if not how many combinations miss it;
@@ -439,7 +442,7 @@ its saved lines, independently of the generator:
 To get the lines of a saved wheel on their own - no header, no cover after each
 line, no footer or report - export them:
 
-    python -m covermaster.export "results/20,10,07,10=30.txt"
+    python -m unimatrix_zero.export "results/20,10,07,10=30.txt"
 
 This writes `results/20,10,07,10=30.export.txt` beside the results file: one line a
 row, two digits a number (`01 02 03 ...`). The name is the same with `.export.txt`
@@ -505,7 +508,7 @@ Find, and the optimizer's advanced ("heating") options.
   score), and only candidates whose limit reaches the best score found so far are
   scored again, on several processor cores. 30/6/3/6 takes a couple of seconds,
   and a full 49/6/3/6 wheel (322 lines) about a minute.
-- Scoring is compiled with numba (`covermaster/kernel.py`), which is several
+- Scoring is compiled with numba (`unimatrix_zero/kernel.py`), which is several
   times faster than numpy for it: about 20 million candidate lines a second for
   40/10/5/6 on 16 cores. The first run after installing or updating takes some
   seconds longer while numba compiles; the result is cached. If numba is not

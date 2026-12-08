@@ -1,6 +1,6 @@
 """Export the lines of saved wheels, and nothing else.
 
-    python -m covermaster.export FILE [FILE ...]
+    python -m unimatrix_zero.export FILE [FILE ...]
 
 Each results file is read and its lines are written, one to a row as
 two-digit numbers (``01 02 03 ...``), to a file beside it with the same name
@@ -44,7 +44,7 @@ def export_lines(path: str) -> tuple[str, int]:
 
 def main(arguments: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="python -m covermaster.export",
+        prog="python -m unimatrix_zero.export",
         description="Write the lines of saved wheels, without header, cover or report, "
         f"to files of the same name ending in {EXPORT_SUFFIX}.",
     )

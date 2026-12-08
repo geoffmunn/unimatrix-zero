@@ -1,4 +1,4 @@
-"""Tkinter user interface for the CoverMaster port."""
+"""Tkinter user interface of Unimatrix Zero."""
 
 from __future__ import annotations
 
@@ -290,7 +290,7 @@ class MainWindow:
         self.reset_results()
 
     def refresh_title(self) -> None:
-        self.root.title(f"CoverMaster [ {os.path.basename(self.cover.file_name)} ]")
+        self.root.title(f"Unimatrix Zero [ {os.path.basename(self.cover.file_name)} ]")
 
     def refresh_parameters(self) -> None:
         values = dict(zip(("Range", "Line length", "Guarantee", "Picked"), self.cover.parameters))
@@ -591,9 +591,10 @@ class MainWindow:
 
     def about(self) -> None:
         messagebox.showinfo(
-            "CoverMaster",
-            f"CoverMaster - Python port\nVersion {__version__}\n\n"
-            "Builds and tests lottery wheels (covering designs).",
+            "Unimatrix Zero",
+            f"Unimatrix Zero\nVersion {__version__}\n\n"
+            "Builds and tests lottery wheels (covering designs).\n"
+            "It began as a Python port of CoverMaster.",
             parent=self.root,
         )
 

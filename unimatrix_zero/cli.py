@@ -1,6 +1,6 @@
 """Command line: build one wheel and save it in the results directory.
 
-    python -m covermaster RANGE LINE_LENGTH GUARANTEE PICKED [--symmetric] [--optimise]
+    python -m unimatrix_zero RANGE LINE_LENGTH GUARANTEE PICKED [--symmetric] [--optimise]
 
 The wheel is written to ``results/RANGE,LINE_LENGTH,GUARANTEE,PICKED=LINES.txt``
 (two digits each, as in ``20,10,09,10=3080.txt`` for 20 10 9 10), so a smaller wheel found
@@ -327,7 +327,7 @@ class _Progress:
 
 def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="python -m covermaster",
+        prog="python -m unimatrix_zero",
         description="Build a wheel and save it in the results directory. "
         "Run without arguments to open the window instead.",
     )
