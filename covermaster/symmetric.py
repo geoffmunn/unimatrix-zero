@@ -152,8 +152,14 @@ SLICE_SECONDS = 0.25
 SEED = 2
 # Most lines or combinations a wheel may have for its orbits to be worked
 # out, and most (orbit of lines, orbit of combinations it covers) pairs.
-SUBSET_LIMIT = 3_000_000
+# 40 million lets 30/10/9/10 in (30 million of each): its orbits take a
+# minute or two a layout to work out and a few gigabytes while they are.
+# A layout whose symmetry leaves too many pairs is passed over by itself.
+SUBSET_LIMIT = 40_000_000
 RELATION_LIMIT = 60_000_000
+# Most combinations for the wheels that are constructed (see block_build and
+# half_build), which look at every one of them many times over.
+CONSTRUCTED_LIMIT = 3_000_000
 # Default seconds per stage from the command line.
 STAGE_SECONDS = 300.0
 
@@ -620,12 +626,20 @@ class OrbitSearch:
         complement: bool,
     ) -> None:
         pool, pick, _, hits = parameters
-        self.lines = subset_orbits(pool, pick, generators, complement)
-        self.draws = (
-            self.lines if hits == pick else subset_orbits(pool, hits, generators, complement)
-        )
-        self.starts, self.flat = _relation(parameters, self.lines, self.draws)
-        self.back_starts, self.back_flat = _reversed(self.starts, self.flat, self.draws.size.size)
+        # The largest wheels let in (see SUBSET_LIMIT) need a few gigabytes
+        # here; where the machine has not got them the wheel is too large.
+        try:
+            self.lines = subset_orbits(pool, pick, generators, complement)
+            self.draws = (
+                self.lines if hits == pick
+                else subset_orbits(pool, hits, generators, complement)
+            )
+            self.starts, self.flat = _relation(parameters, self.lines, self.draws)
+            self.back_starts, self.back_flat = _reversed(
+                self.starts, self.flat, self.draws.size.size
+            )
+        except MemoryError:
+            raise EngineError(TOO_LARGE) from None
         self.line_size = self.lines.size.astype(np.int64)
         self.draw_size = self.draws.size.astype(np.int64)
         self._pool = pool
@@ -1032,7 +1046,7 @@ def block_build(
     count = pool // 4
     if pool % 4 or count % 2 == 0 or count < 3 or pick * 2 != pool or picked != pick:
         return None
-    if comb(pool, picked) > SUBSET_LIMIT:
+    if comb(pool, picked) > CONSTRUCTED_LIMIT:
         return None
     say = note or (lambda text: None)
     fixed, choose = block_lines(count)
@@ -1220,7 +1234,7 @@ def half_build(
     known for it: the 30 halves of a grid of 16 points, two of the points
     made into three numbers each, leave 1.3% uncovered."""
     pool, pick, guarantee, picked = parameters
-    if not has_complement(parameters) or comb(pool, picked) > SUBSET_LIMIT:
+    if not has_complement(parameters) or comb(pool, picked) > CONSTRUCTED_LIMIT:
         return None
     say = note or (lambda text: None)
     name = "Halves of a grid of yes/no answers"

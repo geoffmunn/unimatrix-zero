@@ -1439,6 +1439,38 @@ def test_command_line_builds_a_symmetric_wheel(tmp_path, capsys):
     assert counts.group(3) == ("full search" if len(full) < int(counts.group(1)) else "symmetric")
 
 
+def test_constructed_wheels_keep_to_a_limit_of_their_own(monkeypatch):
+    # The symmetric search takes larger wheels than the constructions do.
+    assert symmetric_module.CONSTRUCTED_LIMIT < symmetric_module.SUBSET_LIMIT
+    assert symmetric_module.half_build((12, 6, 4, 6)) is not None
+    monkeypatch.setattr(symmetric_module, "CONSTRUCTED_LIMIT", 10)
+    assert symmetric_module.half_build((12, 6, 4, 6)) is None
+    assert symmetric_module.block_build((12, 6, 4, 6), seconds=0.2) is None
+    # The layouts are still tried.
+    assert OrbitSearch((12, 6, 4, 6), next(layouts(12)).generators, True).line_size.size
+
+
+def test_symmetric_pairs_sets_how_large_a_symmetry_may_leave_the_wheel(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(symmetric_module, "RELATION_LIMIT", symmetric_module.RELATION_LIMIT)
+    arguments = ["10", "6", "4", "5", "--symmetric", "--symmetric-seconds", "0.3", "--no-report",
+                 "--results", str(tmp_path)]
+    # So few pairs that no layout is small enough: full search only, as for a wheel too large.
+    assert cli.main(arguments + ["--symmetric-pairs", "0.00001"]) == 0
+    assert symmetric_module.RELATION_LIMIT == 10
+    assert "Building with full search only" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        cli.main(arguments + ["--symmetric-pairs", "0"])
+
+
+def test_a_search_that_runs_out_of_memory_is_too_large(monkeypatch):
+    def no_memory(*args):
+        raise MemoryError
+
+    monkeypatch.setattr(symmetric_module, "_relation", no_memory)
+    with pytest.raises(EngineError, match="too large"):
+        OrbitSearch((12, 6, 4, 6), next(layouts(12)).generators, True)
+
+
 def test_symmetric_falls_back_to_full_search_when_the_wheel_is_too_large(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(symmetric_module, "SUBSET_LIMIT", 10)
     arguments = ["10", "6", "4", "5", "--symmetric", "--symmetric-seconds", "0.5",
@@ -1446,3 +1478,28 @@ def test_symmetric_falls_back_to_full_search_when_the_wheel_is_too_large(tmp_pat
     assert cli.main(arguments) == 0
     assert "Building with full search only" in capsys.readouterr().out
     assert "Guarantee MET" in _saved(tmp_path, 10, 6, 5, 4).read_text()
+
+
+def test_export_writes_only_the_lines_beside_the_results_file(tmp_path, capsys):
+    from covermaster import export
+
+    assert cli.main(["9", "4", "2", "3", "--results", str(tmp_path)]) == 0
+    saved = cli.saved_wheel_path(str(tmp_path), (9, 4, 3, 2))
+    before = open(saved).read()
+    tickets = cli.read_wheel(before)[1]
+    capsys.readouterr()
+    assert export.main([saved]) == 0
+    target = saved[:-len(".txt")] + ".export.txt"
+    assert f"{len(tickets)} lines written to {target}" in capsys.readouterr().out
+    # One line a row, two digits a number, and nothing else; the results file as it was.
+    rows = open(target).read().splitlines()
+    assert rows == [" ".join(f"{number + 1:02d}" for number in ticket) for ticket in tickets]
+    assert open(saved).read() == before
+    # A file with no wheel in it, or no file: said, and nothing written.
+    empty = tmp_path / "empty.txt"
+    empty.write_text("nothing here\n")
+    assert export.main([str(empty), str(tmp_path / "missing.txt")]) == 1
+    assert "not exported" in capsys.readouterr().err
+    assert not (tmp_path / "empty.export.txt").exists()
+    # An exported file is not taken for a saved wheel.
+    assert cli.saved_wheel_path(str(tmp_path), (9, 4, 3, 2)) == saved

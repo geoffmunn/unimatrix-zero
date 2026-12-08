@@ -76,7 +76,7 @@ have a whole line among them:
     python -m covermaster 20 10 10 11 --symmetric
 
 It gives 21470 lines, the same every time, 524 fewer than the 21994 that was
-the smallest known (full search gives about 22600). The wheel is found by
+the smallest known (full search gives 26212). The wheel is found by
 symmetry alone: a ring of 19 numbers with one number outside (see Symmetric
 builds, step 1).
 
@@ -316,8 +316,26 @@ wheel. The symmetric build and full search still follow (212 and 327 lines on
 20/10/8/10), which is most of the time the command takes.
 
 The symmetric search needs every possible line and every picked combination to
-be listed, so it refuses wheels with more than three million of either; the
-wheel is then built with full search only. A symmetric build is not continued
+be listed, so it refuses wheels with more than 40 million of either; the
+wheel is then built with full search only. 30/10/9/10, with 30 million, is
+within that: working out the groups takes a minute or two for each layout and
+a few gigabytes of memory, and a layout whose symmetry is too small to bring
+such a wheel down to size is passed over without being named. The two
+constructions keep to wheels of three million combinations or fewer.
+
+How far a symmetry has to bring a wheel down is a second limit: a group of
+lines covers so many groups of combinations, and a layout, or a stage of
+relaxing, that leaves more than 60 million such pairs is passed over (a search
+that runs out of memory is passed over in the same way). On a machine with
+plenty of memory `--symmetric-pairs` raises it, in millions, at 8 bytes a pair:
+
+    python -m covermaster 30 10 9 10 --symmetric --symmetric-pairs 250
+
+With 60 the symmetric build of 30/10/9/10 keeps a ring of 29 with a number
+outside, comes to 454314 lines, and is not relaxed; 250 is enough for the stage
+that relaxes it to the ring being turned only. Another limit can change which
+layouts are tried, and so which wheel a seed gives. A
+symmetric build is not continued
 after being stopped, but the smallest complete wheel it had found is kept (also
 if it is the full search that is stopped), and running the command again
 finishes with that wheel.
@@ -351,6 +369,18 @@ its saved lines, independently of the generator:
   counting (one line can only cover so many combinations; for wheels where
   Guarantee equals Picked the stronger Schoenheim bound is used), so the true
   minimum is often higher.
+
+### Exporting the lines
+
+To get the lines of a saved wheel on their own - no header, no cover after each
+line, no footer or report - export them:
+
+    python -m covermaster.export "results/20,10,07,10=30.txt"
+
+This writes `results/20,10,07,10=30.export.txt` beside the results file: one line a
+row, two digits a number (`01 02 03 ...`). The name is the same with `.export.txt`
+in place of `.txt`, the results file is not changed, and several files can be
+given at once.
 
 ## The model
 

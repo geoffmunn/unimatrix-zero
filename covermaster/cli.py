@@ -29,6 +29,7 @@ from .cover import CoverError, Ticket, parse_cover_text
 from .engine import CoverageEngine, EngineError, validate_parameters
 from .anneal import FAILURES_ALLOWED, shrink
 from .generator import GenerateOptions, generate
+from . import symmetric as symmetric_module
 from .symmetric import SEED, STAGE_SECONDS, has_complement, polish_wheel, symmetric_build, symmetric_core
 from .report import REPORT_MARKER, attach_report, build_report, format_report, read_result, shown_percent
 
@@ -313,6 +314,15 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
         "wheel, a few lines smaller or larger (default: %(default)d)",
     )
     parser.add_argument(
+        "--symmetric-pairs", type=float, default=symmetric_module.RELATION_LIMIT / 1e6,
+        dest="symmetric_pairs", metavar="MILLIONS",
+        help="with --symmetric: the most pairs (a group of lines, a group of combinations it "
+        "covers) a symmetry may leave, in millions; a layout or a stage of relaxing that "
+        "leaves more is passed over. Each pair takes 8 bytes. On a machine with plenty of "
+        "memory, more lets a large wheel be relaxed further; it can change which wheel a "
+        "seed gives (default: %(default)g)",
+    )
+    parser.add_argument(
         "--overwrite", action="store_true",
         help="build the wheel again even if one is already saved"
     )
@@ -341,6 +351,8 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
         parser.error("--optimise-attempts must be at least 1.")
     if options.symmetric_seconds <= 0:
         parser.error("--symmetric-seconds must be more than 0.")
+    if options.symmetric_pairs <= 0:
+        parser.error("--symmetric-pairs must be more than 0.")
     return options
 
 
@@ -449,6 +461,8 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                 tickets[:] = wheel
                 progress.save()
 
+            # --symmetric-pairs: how large a relation the orbit searches may tabulate.
+            symmetric_module.RELATION_LIMIT = int(options.symmetric_pairs * 1e6)
             try:
                 symmetric_build(
                     parameters, options.symmetric_seconds, options.seed, found=found,
