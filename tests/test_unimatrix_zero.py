@@ -1,0 +1,1608 @@
+"""Cross-checks the numpy engine against a brute-force reference."""
+
+import itertools
+import os
+import random
+import re
+from math import comb
+
+import numpy as np
+import pytest
+
+import unimatrix_zero
+import unimatrix_zero.engine as engine_module
+import unimatrix_zero.report as report_module
+import unimatrix_zero.symmetric as symmetric_module
+from unimatrix_zero import cli
+from unimatrix_zero.anneal import anneal, drop_unneeded_lines, shrink
+from unimatrix_zero.cover import Cover, CoverError, parse_cover_text
+from unimatrix_zero.engine import (
+    CoverageEngine,
+    EngineError,
+    count_uncovered,
+    count_uncovered_streaming,
+    lex_batches,
+)
+from unimatrix_zero.symmetric import (
+    OrbitSearch, layouts, polish_wheel, subset_orbits, symmetric_build,
+)
+from unimatrix_zero.generator import (
+    METHOD_TIMED_RANDOM,
+    STOP_AT_EITHER,
+    STOP_AT_MAX_TICKETS,
+    GenerateOptions,
+    build_engine,
+    generate,
+    measure_cover,
+    optimize,
+    optimize_wheel,
+)
+
+PARAMETER_SETS = [
+    (7, 6, 3, 6),
+    (8, 3, 2, 2),
+    (9, 3, 2, 3),
+    (9, 4, 2, 4),
+    (10, 5, 3, 4),
+    (10, 6, 3, 6),
+    (11, 5, 4, 6),
+    (9, 4, 3, 7),
+    (10, 7, 5, 6),
+    (9, 3, 3, 4),
+    (10, 5, 4, 4),
+    (11, 8, 7, 8),
+    (12, 10, 9, 10),
+    (12, 9, 7, 10),
+    (11, 8, 2, 9),
+]
+
+
+def brute_uncovered(v, t, m, tickets):
+    """Set of m-subsets sharing fewer than t numbers with every ticket."""
+    sets = [set(ticket) for ticket in tickets]
+    return {
+        subset
+        for subset in itertools.combinations(range(v), m)
+        if all(len(ticket & set(subset)) < t for ticket in sets)
+    }
+
+
+def brute_gain(v, t, m, tickets, candidate):
+    return sum(
+        1 for subset in brute_uncovered(v, t, m, tickets) if len(set(subset) & set(candidate)) >= t
+    )
+
+
+def random_tickets(v, k, count, seed):
+    rng = random.Random(seed)
+    return [tuple(sorted(rng.sample(range(v), k))) for _ in range(count)]
+
+
+def collect(events):
+    def emit(*event):
+        events.append(event)
+
+    return emit
+
+
+@pytest.mark.parametrize("v,k", [(7, 3), (9, 4), (12, 5), (20, 3)])
+def test_lex_batches_match_itertools(v, k):
+    rows = np.concatenate(list(lex_batches(v, k, max_rows=97)))
+    assert [tuple(row) for row in rows] == list(itertools.combinations(range(v), k))
+
+
+@pytest.mark.parametrize("v,k", [(7, 3), (9, 4), (12, 6), (11, 10)])
+def test_tickets_at_follows_numerical_order(v, k):
+    engine = CoverageEngine(v, k, 2, 2)
+    expected = list(itertools.combinations(range(v), k))
+    positions = np.arange(len(expected))[::-1]
+    assert [tuple(row) for row in engine._tickets_at(positions).tolist()] == expected[::-1]
+
+
+@pytest.mark.parametrize("v,k,t,m", PARAMETER_SETS)
+def test_uncovered_count_matches_brute_force(v, k, t, m):
+    tickets = random_tickets(v, k, 4, seed=v * 100 + k)
+    expected = len(brute_uncovered(v, t, m, tickets))
+    assert count_uncovered(v, k, t, m, tickets) == expected
+    assert count_uncovered_streaming(v, t, m, tickets) == expected
+
+
+@pytest.mark.parametrize("v,k,t,m", PARAMETER_SETS)
+def test_gains_match_brute_force(v, k, t, m):
+    tickets = random_tickets(v, k, 3, seed=7)
+    engine = build_engine((v, k, t, m), tickets)
+    candidates = np.array(random_tickets(v, k, 25, seed=11), dtype=np.uint8)
+    expected = [brute_gain(v, t, m, tickets, tuple(row)) for row in candidates]
+    assert engine.gains(candidates).tolist() == expected
+
+
+@pytest.mark.parametrize("v,k,t,m", PARAMETER_SETS)
+def test_remove_ticket_restores_state(v, k, t, m):
+    tickets = random_tickets(v, k, 5, seed=3)
+    engine = build_engine((v, k, t, m), tickets)
+    engine.remove_ticket(tickets[2])
+    remaining = tickets[:2] + tickets[3:]
+    reference = build_engine((v, k, t, m), remaining)
+    assert engine.uncovered == reference.uncovered
+    probe = np.array(random_tickets(v, k, 20, seed=5), dtype=np.uint8)
+    assert engine.gains(probe).tolist() == reference.gains(probe).tolist()
+
+
+@pytest.mark.parametrize("v,k,t,m", [(8, 3, 2, 3), (9, 4, 3, 4), (9, 4, 2, 2), (10, 5, 3, 6)])
+def test_best_ticket_is_first_maximum(v, k, t, m):
+    tickets = random_tickets(v, k, 2, seed=1)
+    engine = build_engine((v, k, t, m), tickets)
+    best_gain, best = 0, None
+    for candidate in itertools.combinations(range(v), k):
+        gain = brute_gain(v, t, m, tickets, candidate)
+        if gain > best_gain:
+            best_gain, best = gain, candidate
+    assert engine.best_ticket() == (best, best_gain)
+
+
+@pytest.mark.parametrize("v,k,t,m", [(9, 4, 2, 3), (10, 5, 3, 4), (10, 4, 3, 3), (11, 6, 5, 6)])
+def test_tracked_search_matches_streaming_search_every_round(v, k, t, m):
+    tracked = CoverageEngine(v, k, t, m)
+    plain = CoverageEngine(v, k, t, m)
+    for _ in range(40):
+        expected = plain._best_ticket_streaming(lambda: False, None)
+        assert tracked.best_ticket() == expected
+        if expected[0] is None:
+            break
+        tracked.add_ticket(expected[0])
+        plain.add_ticket(expected[0])
+    assert tracked.uncovered == plain.uncovered
+
+
+@pytest.mark.parametrize("threads", [1, 3])
+@pytest.mark.parametrize("v,k,t,m", [(9, 4, 2, 3), (10, 5, 3, 4), (10, 4, 3, 3), (11, 6, 5, 6), (12, 6, 3, 6)])
+def test_search_from_upper_limits_matches_streaming_search(v, k, t, m, threads, monkeypatch):
+    # Never adjust scores incrementally, and score in tiny chunks, so every
+    # round goes through the probe and several waves of re-scoring.
+    monkeypatch.setattr(engine_module, "SCORE_ROWS", 5)
+    monkeypatch.setattr(engine_module, "SCAN_ROWS", 37)
+    monkeypatch.setattr(engine_module, "LEADER_ROWS", 6)
+    monkeypatch.setattr(engine_module, "LEADERS_PER_TASK", 2)
+    monkeypatch.setattr(engine_module, "SCORE_THREADS", threads)
+    lazy = CoverageEngine(v, k, t, m)
+    monkeypatch.setattr(lazy, "_score_cost", 0)
+    plain = CoverageEngine(v, k, t, m)
+    removed = False
+    for round_number in range(40):
+        expected = plain._best_ticket_streaming(lambda: False, None)
+        assert lazy.best_ticket() == expected
+        if expected[0] is None:
+            break
+        lazy.add_ticket(expected[0])
+        plain.add_ticket(expected[0])
+        if round_number == 3 and not removed:
+            # A removal makes the remembered limits worthless.
+            removed = True
+            lazy.remove_ticket(expected[0])
+            plain.remove_ticket(expected[0])
+    assert lazy.uncovered == plain.uncovered
+
+
+@pytest.mark.parametrize("v,k,t,m", PARAMETER_SETS)
+def test_remembered_scores_stay_exact_through_adds_and_removes(v, k, t, m, monkeypatch):
+    engine = CoverageEngine(v, k, t, m)
+    monkeypatch.setattr(engine, "_score_cost", float("inf"))
+    engine.best_ticket()
+    tickets = random_tickets(v, k, 6, seed=21)
+    for ticket in tickets:
+        engine.add_ticket(ticket)
+    engine.remove_ticket(tickets[1])
+    engine.remove_ticket(tickets[4])
+    assert engine._scores_exact
+    candidates = engine._tickets_at(np.arange(comb(v, k)))
+    assert engine._scores.tolist() == engine.gains(candidates).tolist()
+
+
+def test_tracked_search_stays_correct_after_a_ticket_is_removed():
+    engine = build_engine((10, 4, 2, 3), random_tickets(10, 4, 5, seed=6))
+    first, _ = engine.best_ticket()
+    engine.add_ticket(first)
+    engine.best_ticket()
+    engine.remove_ticket(first)
+    assert engine.best_ticket() == engine._best_ticket_streaming(lambda: False, None)
+
+
+def test_optimizer_improves_a_poor_wheel():
+    parameters = (16, 6, 3, 4)
+    tickets = random_tickets(16, 6, 18, seed=1)
+    engine = build_engine(parameters, tickets)
+    before = engine.uncovered
+    optimize(engine, tickets, [False] * 18, collect([]), lambda: False, np.random.default_rng(1))
+    assert engine.uncovered < before / 2
+    assert build_engine(parameters, tickets).uncovered == engine.uncovered
+
+
+def test_first_ticket_on_empty_cover_is_lowest_numbers():
+    engine = CoverageEngine(12, 6, 3, 6)
+    assert engine.best_ticket() == ((0, 1, 2, 3, 4, 5), engine.max_gain)
+
+
+def test_full_search_reaches_complete_cover():
+    tickets, locked, events = [], [], []
+    generate((7, 6, 3, 6), tickets, locked, GenerateOptions(), collect(events), lambda: False)
+    assert tickets == [(0, 1, 2, 3, 4, 5)]
+    assert events[-1] == ("status", 0, 100.0)
+
+
+def test_full_search_stops_when_nothing_new_is_covered():
+    tickets, locked = [], []
+    options = GenerateOptions(stop_mode=STOP_AT_MAX_TICKETS, max_tickets=500)
+    generate((8, 4, 2, 3), tickets, locked, options, collect([]), lambda: False)
+    assert len(tickets) < 500
+    assert not brute_uncovered(8, 2, 3, tickets)
+
+
+def test_match_equals_hits_pads_to_max_tickets():
+    tickets, locked = [], []
+    options = GenerateOptions(stop_mode=STOP_AT_MAX_TICKETS, max_tickets=20)
+    generate((7, 3, 2, 2), tickets, locked, options, collect([]), lambda: False)
+    assert len(tickets) == 20
+    assert not brute_uncovered(7, 2, 2, tickets)
+
+
+def test_either_mode_stops_at_ticket_limit():
+    tickets, locked = [], []
+    options = GenerateOptions(stop_mode=STOP_AT_EITHER, max_tickets=3)
+    generate((12, 5, 3, 5), tickets, locked, options, collect([]), lambda: False)
+    assert len(tickets) == 3
+
+
+def test_timed_random_search_adds_valid_tickets():
+    tickets, locked, events = [], [], []
+    options = GenerateOptions(
+        method=METHOD_TIMED_RANDOM, stop_mode=STOP_AT_MAX_TICKETS, max_tickets=3, seconds=0
+    )
+    generate(
+        (10, 4, 2, 3), tickets, locked, options, collect(events), lambda: False,
+        np.random.default_rng(1),
+    )
+    assert len(tickets) == 3
+    assert all(len(set(ticket)) == 4 and ticket == tuple(sorted(ticket)) for ticket in tickets)
+    assert any(event[0] == "sampled" and event[1] > 0 for event in events)
+
+
+def test_generate_continues_from_existing_tickets():
+    tickets, locked = [(0, 1, 2, 3)], [True]
+    generate((8, 4, 2, 3), tickets, locked, GenerateOptions(), collect([]), lambda: False)
+    assert tickets[0] == (0, 1, 2, 3) and locked[0] is True
+    assert not brute_uncovered(8, 2, 3, tickets)
+
+
+def test_cancel_stops_generation():
+    tickets, locked = [], []
+    generate((10, 5, 3, 5), tickets, locked, GenerateOptions(), collect([]), lambda: True)
+    assert tickets == []
+
+
+def test_optimizer_never_loses_coverage_and_respects_locks():
+    parameters = (10, 4, 2, 3)
+    tickets = random_tickets(10, 4, 6, seed=9)
+    locked = [True, False, False, False, False, False]
+    before = len(brute_uncovered(10, 2, 3, tickets))
+    first = tickets[0]
+    engine = build_engine(parameters, tickets)
+    assert optimize(engine, tickets, locked, collect([]), lambda: False, np.random.default_rng(2))
+    after = len(brute_uncovered(10, 2, 3, tickets))
+    assert after <= before
+    assert engine.uncovered == after
+    assert tickets[0] == first
+
+
+def test_optimizer_refuses_fully_locked_cover():
+    engine = build_engine((8, 4, 2, 3), [(0, 1, 2, 3)])
+    with pytest.raises(CoverError):
+        optimize(engine, [(0, 1, 2, 3)], [True], collect([]), lambda: False, np.random.default_rng())
+
+
+def test_oversized_parameters_are_refused():
+    with pytest.raises(EngineError):
+        CoverageEngine(99, 6, 3, 6)
+
+
+def test_measure_cover_whole_and_selected():
+    cover = Cover(pool=8, pick=4, match=2, hits=3)
+    for ticket in [(0, 1, 2, 3), (4, 5, 6, 7), (0, 1, 4, 5)]:
+        cover.add_ticket(ticket)
+    whole = measure_cover(cover)
+    assert whole.total == comb(8, 3)
+    assert whole.uncovered == len(brute_uncovered(8, 2, 3, cover.tickets))
+    selected = measure_cover(cover, [0])
+    assert selected.uncovered == len(brute_uncovered(8, 2, 3, cover.tickets[:1]))
+    assert whole.covered + whole.uncovered == whole.total
+
+
+def test_large_pick_text_round_trip():
+    cover = Cover()
+    lines = ["1 2 3 4 5 6 7 8 9 10", "11 12 13 14 15 16 17 18 19 20"]
+    assert cover.load_text("\n".join(lines)) == 2
+    assert (cover.pool, cover.pick) == (20, 10)
+    assert cover.set_hits(10) and cover.set_match(9)
+    assert measure_cover(cover).covered == 2 * (1 + 10 * 10)
+
+
+def test_text_round_trip_keeps_locks_and_alignment():
+    cover = Cover(pool=12, pick=3, match=2, hits=3)
+    cover.add_ticket((0, 4, 11))
+    cover.add_ticket((1, 2, 3), locked=True)
+    text = cover.to_text()
+    assert text == " 1  5 12\r\n 2  3  4 <<\r\n"
+    loaded = Cover()
+    assert loaded.load_text(text) == 2
+    assert loaded.tickets == cover.tickets and loaded.locked == [False, True]
+    assert (loaded.pool, loaded.pick) == (12, 3)
+
+
+def test_parser_handles_comments_and_user_data():
+    text = "; header\n1 2 3 ; note\n#START_USER_DATA\n9 9 9\n#END_USER_DATA\n\n4 5 6 <<\n"
+    tickets, locked = parse_cover_text(text)
+    assert tickets == [(0, 1, 2), (3, 4, 5)] and locked == [False, True]
+
+
+@pytest.mark.parametrize(
+    "text", ["1 2 2\n", "1 2 3\n4 5\n", "1 2 100\n", "1 2\n", "1 2 x\n"]
+)
+def test_parser_rejects_bad_lines(text):
+    with pytest.raises(CoverError):
+        parse_cover_text(text)
+
+
+def test_parameter_rules():
+    cover = Cover()
+    assert not cover.set_match(7) and not cover.set_hits(2)
+    assert cover.set_pick(3) and (cover.match, cover.hits) == (3, 6)
+    assert not cover.set_hits(16) and not cover.set_match(15)
+    assert cover.set_pool(90) and cover.set_hits(7)
+    cover.add_ticket((0, 1, 49))
+    assert not cover.set_pick(4) and not cover.set_pool(49)
+    square = Cover(pool=10, pick=4, match=4, hits=5)
+    assert not square.set_hits(4)
+
+
+def test_randomize_keeps_coverage():
+    cover = Cover(pool=9, pick=4, match=2, hits=3)
+    for ticket in random_tickets(9, 4, 5, seed=4):
+        cover.add_ticket(ticket)
+    before = measure_cover(cover).uncovered
+    cover.randomize(random.Random(8))
+    assert measure_cover(cover).uncovered == before
+    assert all(ticket == tuple(sorted(ticket)) for ticket in cover.tickets)
+
+
+def test_sort_orders_tickets_and_locks_together():
+    cover = Cover(pool=9, pick=3, match=2, hits=3)
+    cover.add_ticket((2, 3, 4), locked=True)
+    cover.add_ticket((0, 1, 8))
+    cover.sort()
+    assert cover.tickets == [(0, 1, 8), (2, 3, 4)] and cover.locked == [False, True]
+    cover.sort(on_last_number=True)
+    assert cover.tickets == [(2, 3, 4), (0, 1, 8)] and cover.locked == [True, False]
+
+
+def test_parameter_messages_use_the_wheel_terms():
+    for parameters, word in [((10, 6, 7, 5), "Guarantee"), ((10, 20, 3, 6), "Line length"),
+                             ((6, 6, 3, 6), "Range"), ((10, 6, 3, 11), "Picked")]:
+        with pytest.raises(EngineError, match=word):
+            engine_module.validate_parameters(*parameters)
+
+
+def test_drop_unneeded_lines_keeps_the_cover_complete():
+    parameters = (9, 4, 2, 3)
+    tickets: list = []
+    generate(parameters, tickets, [], GenerateOptions(), collect([]), lambda: False)
+    padded = [(0, 1, 2, 3), (0, 1, 2, 4)] + tickets
+    kept = drop_unneeded_lines(parameters, padded)
+    assert len(kept) < len(padded)
+    assert count_uncovered(*parameters, kept) == 0
+    assert all(count_uncovered(*parameters, kept[:i] + kept[i + 1:]) for i in range(len(kept)))
+
+
+def _saved(directory, *wheel):
+    """The file of the smallest wheel saved in directory for these numbers."""
+    from pathlib import Path
+    return Path(cli.saved_wheel_path(str(directory), wheel))
+
+
+def _partial(directory, *wheel):
+    from pathlib import Path
+    return Path(cli.checkpoint_path(str(directory), wheel))
+
+
+def _example_result():
+    """An earlier generator's results file: (range, line length, picked, cover, text)."""
+    path = os.path.join(os.path.dirname(__file__), "data", "Wheel 10 6 4 4.txt")
+    with open(path) as file:
+        return 10, 6, 4, 4, file.read()
+
+
+def test_result_file_matches_the_earlier_layout():
+    number_range, line_length, picked, guarantee, example = _example_result()
+    rows = [row for row in example.splitlines() if re.match(r"\d+ \(", row)]
+    tickets = [tuple(int(n) - 1 for n in row.split(": ")[1].split()) for row in rows]
+    text = cli.format_result(number_range, line_length, picked, guarantee, tickets, 1.5)
+
+    def without_run_details(result: str) -> list[str]:
+        return [row for row in result.splitlines() if not row.startswith(("Version:", "Time taken:"))]
+
+    assert without_run_details(text) == without_run_details(example)
+    assert f"Version: {unimatrix_zero.__version__}" in text.splitlines()
+    assert text.endswith("Time taken: 1.5 seconds")
+
+
+@pytest.mark.parametrize("seconds,text", [
+    (0.2518, "0.25 seconds"), (1, "1 second"), (59.4, "59.4 seconds"),
+    (59.999, "1 minute, 0 seconds"), (61, "1 minute, 1 second"), (922.37, "15 minutes, 22 seconds"),
+    (3600, "1 hour, 0 minutes, 0 seconds"), (8682.69, "2 hours, 24 minutes, 43 seconds"),
+])
+def test_time_taken_is_written_in_words(seconds, text):
+    assert cli.format_duration(seconds) == text
+
+
+def test_command_line_writes_a_complete_wheel(tmp_path, capsys):
+    arguments = ["10", "6", "4", "5", "--results", str(tmp_path)]
+    assert cli.main(arguments) == 0
+    path = _saved(tmp_path, 10, 6, 5, 4)
+    plain = path.read_text()
+    # range 10, line length 6, picked 5, guarantee 4 -> engine order (10, 6, 4, 5)
+    lines = [tuple(int(n) - 1 for n in row.split(": ")[1].split())
+             for row in plain.splitlines() if re.match(r"\d+ \(", row)]
+    assert count_uncovered(10, 6, 4, 5, lines) == 0
+    assert f"Total number of lines: {len(lines)}" in plain
+
+    assert cli.main(arguments) == 1                      # will not replace a wheel unasked
+    assert path.read_text() == plain
+    assert cli.main(arguments + ["--optimise", "--optimise-seconds", "0.5", "--optimise-attempts", "2", "--overwrite"]) == 0
+    # The optimizer is random, so only the outcome is checked: a complete wheel.
+    optimised = [row for row in path.read_text().splitlines() if re.match(r"\d+ \(", row)]
+    assert optimised[-1].startswith(f"{len(optimised)} (100.0%)")
+
+
+def test_command_line_rejects_impossible_wheels(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["10", "6", "7", "5", "--results", str(tmp_path)])
+    assert "Guarantee cannot be more than" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("v,k,t,m,count", [(9, 4, 2, 3, 4), (10, 5, 3, 4, 6), (8, 3, 3, 4, 9), (10, 6, 5, 7, 4)])
+def test_coverage_report_matches_brute_force(v, k, t, m, count, monkeypatch):
+    monkeypatch.setattr(report_module, "REPORT_CELLS", 50)       # several batches
+    tickets = random_tickets(v, k, count, seed=4)
+    tickets.append(tickets[0])
+    result = report_module.build_report(v, k, m, t, tickets)
+    expected = []
+    for size in range(2, m + 1):
+        right = [[len(set(combination) & set(ticket)) for ticket in tickets]
+                 for combination in itertools.combinations(range(v), size)]
+        for needed in range(2, min(size, t) + 1):
+            lines = [sum(1 for hits in row if hits >= needed) for row in right]
+            expected.append((needed, size, len(lines), sum(1 for n in lines if n), max(lines), min(lines), sum(lines)))
+    assert [(r.needed, r.picked, r.tested, r.covered, r.most, r.fewest, r.total) for r in result.rows] == expected
+    assert result.best_match == [sum(1 for row in right if max(row) == n) for n in range(m + 1)]
+    assert result.guarantee_met == (count_uncovered(v, k, t, m, tickets) == 0)
+    assert result.duplicate_lines == len(tickets) - len(set(tickets)) >= 1
+    assert result.number_use == [sum(1 for ticket in tickets if n in ticket) for n in range(v)]
+
+
+def test_report_is_attached_once_and_says_whether_the_guarantee_holds(tmp_path, capsys):
+    arguments = ["9", "4", "2", "3", "--results", str(tmp_path)]
+    assert cli.main(arguments + ["--report"]) == 1                # nothing saved yet
+    assert cli.main(arguments + ["--no-report"]) == 0
+    path = _saved(tmp_path, 9, 4, 3, 2)
+    plain = path.read_text()
+    assert "Coverage report" not in plain
+    assert cli.main(arguments + ["--report"]) == 0
+    assert cli.main(arguments + ["--report"]) == 0                # refreshed, not repeated
+    reported = path.read_text()
+    assert reported.startswith(plain + "\n*****\nCoverage report")
+    assert reported.count("Coverage report") == 1
+    assert "Guarantee MET" in reported and "2 if 3 | 84 " in reported
+
+    # Without its last line the wheel no longer covers everything.
+    rows = plain.splitlines()
+    last = max(i for i, row in enumerate(rows) if re.match(r"\d+ \(", row))
+    path.write_text("\n".join(rows[:last] + rows[last + 1:]))
+    assert cli.main(arguments + ["--report"]) == 0
+    assert "Guarantee NOT MET" in path.read_text()
+
+
+def test_saved_wheels_are_named_in_engine_order_and_the_smallest_is_used(tmp_path, capsys):
+    assert cli.result_file_name(20, 10, 10, 9, 3080) == "20,10,09,10=3080.txt"
+    assert cli.saved_wheel_path(str(tmp_path), (9, 4, 3, 2)) is None
+    arguments = ["9", "4", "2", "3", "--no-report", "--results", str(tmp_path)]
+    earlier = tmp_path / "Wheel 9 4 3 2.txt"
+    assert cli.main(arguments) == 0
+    built = _saved(tmp_path, 9, 4, 3, 2)
+    lines = cli.load_saved_wheel(str(built), 9, 4)[0]
+    assert built.name == f"09,04,02,03={len(lines)}.txt"
+    # A file of an earlier version is used only when there is nothing else ...
+    built.rename(earlier)
+    assert _saved(tmp_path, 9, 4, 3, 2) == earlier
+    # ... and of several wheels the one with the fewest lines, plain lines of numbers included.
+    plain = "\n".join(" ".join(f"{n + 1:02d}" for n in line) for line in lines) + "\n"
+    (tmp_path / "09,04,02,03=999.txt").write_text(plain + "1 2 3 4\n")
+    (tmp_path / f"09,04,02,03={len(lines)}.txt").write_text(plain)
+    (tmp_path / "09,04,03,02=1.txt").write_text("1 2 3 4\n")          # other numbers
+    assert _saved(tmp_path, 9, 4, 3, 2).name == f"09,04,02,03={len(lines)}.txt"
+    assert cli.load_saved_wheel(str(_saved(tmp_path, 9, 4, 3, 2)), 9, 4)[0] == lines
+    assert cli.main(arguments + ["--report"]) == 0
+    assert "Guarantee MET" in _saved(tmp_path, 9, 4, 3, 2).read_text()
+    assert cli.load_saved_wheel(str(_saved(tmp_path, 9, 4, 3, 2)), 9, 4)[0] == lines
+
+
+def test_new_wheels_get_a_report_by_default(tmp_path, capsys):
+    assert cli.main(["8", "3", "3", "4", "--results", str(tmp_path)]) == 0
+    assert "Guarantee MET" in _saved(tmp_path, 8, 3, 4, 3).read_text()
+
+
+def test_stopped_build_continues_from_its_saved_lines(tmp_path, capsys, monkeypatch):
+    arguments = ["12", "6", "4", "5", "--no-report", "--results", str(tmp_path)]
+    assert cli.main(arguments) == 0
+    path = _saved(tmp_path, 12, 6, 5, 4)
+    whole = [row for row in path.read_text().splitlines() if re.match(r"\d+ \(", row)]
+    assert len(whole) > 6
+    path.unlink()
+
+    real_generate = cli.generate
+
+    def stop_after_five_lines(parameters, tickets, locked, options, emit, cancel):
+        def stopping_emit(event, *payload):
+            emit(event, *payload)
+            if event == "ticket" and len(tickets) == 5:
+                raise KeyboardInterrupt
+
+        real_generate(parameters, tickets, locked, options, stopping_emit, cancel)
+
+    monkeypatch.setattr(cli, "generate", stop_after_five_lines)
+    assert cli.main(arguments) == 130
+    partial = _partial(tmp_path, 12, 6, 5, 4)
+    assert not path.exists()
+    saved, seconds = cli.load_checkpoint(str(partial), 12, 6)
+    assert len(saved) == 5 and seconds >= 0
+
+    monkeypatch.setattr(cli, "generate", real_generate)
+    assert cli.main(arguments) == 0
+    assert "Continuing from 5 lines" in capsys.readouterr().out
+    assert [row for row in path.read_text().splitlines() if re.match(r"\d+ \(", row)] == whole
+    assert not partial.exists()
+
+
+def test_lines_are_saved_while_a_wheel_is_built(tmp_path, capsys, monkeypatch):
+    saves = []
+    real_save = cli.save_checkpoint
+    monkeypatch.setattr(cli, "CHECKPOINT_INTERVAL", 0.0)
+    monkeypatch.setattr(cli, "save_checkpoint", lambda path, tickets, seconds: (
+        saves.append(len(tickets)), real_save(path, tickets, seconds)))
+    assert cli.main(["9", "4", "2", "3", "--no-report", "--results", str(tmp_path)]) == 0
+    assert saves and saves == sorted(saves)
+    assert [item.name for item in tmp_path.iterdir()] == [_saved(tmp_path, 9, 4, 3, 2).name]
+
+
+def test_unusable_saved_lines_are_not_continued(tmp_path, capsys):
+    partial = _partial(tmp_path, 9, 4, 3, 2)
+    partial.write_text("1 2 3 4 5\n")
+    arguments = ["9", "4", "2", "3", "--no-report", "--results", str(tmp_path)]
+    assert cli.main(arguments) == 1
+    assert "--restart" in capsys.readouterr().out
+    assert cli.main(arguments + ["--restart"]) == 0
+    assert not partial.exists()
+
+
+def test_minimum_lines_on_known_wheels():
+    minimum_lines = engine_module.minimum_lines
+    assert minimum_lines(7, 3, 2, 2) == 7            # the Fano plane meets it
+    assert minimum_lines(10, 6, 4, 4) == 19          # Schoenheim; the true minimum is 20
+    assert minimum_lines(10, 7, 5, 6) == 3           # counting only: guarantee below picked
+    assert minimum_lines(40, 10, 5, 6) == 494
+
+
+def test_annealing_repairs_a_wheel_with_a_line_removed():
+    parameters = (10, 6, 6, 8)                       # range 10, lines of 6, 6 right if 8 picked
+    tickets: list = []
+    generate(parameters, tickets, [], GenerateOptions(), collect([]), lambda: False)
+    assert len(tickets) == 10                        # full search; 9 is possible
+    repaired = anneal(parameters, tickets[1:], 20.0, np.random.default_rng(3))
+    assert repaired is not None and len(repaired) == 9
+    assert count_uncovered(*parameters, repaired) == 0
+
+
+def test_aimed_changes_keep_lines_valid_and_repair_a_wheel(monkeypatch):
+    # Every change aimed at an uncovered combination, none random.
+    import unimatrix_zero.anneal as anneal_module
+    monkeypatch.setattr(anneal_module, "AIMED_SHARE", 1.0)
+    parameters = (12, 6, 3, 4)
+    tickets: list = []
+    generate(parameters, tickets, [], GenerateOptions(), collect([]), lambda: False)
+    repaired = anneal(parameters, tickets[1:], 20.0, np.random.default_rng(1))
+    assert repaired is not None and len(repaired) == len(tickets) - 1
+    assert all(len(set(line)) == 6 and 0 <= line[0] and line[-1] < 12 for line in repaired)
+    assert all(line == tuple(sorted(line)) for line in repaired)
+    assert count_uncovered(*parameters, repaired) == 0
+
+
+def test_annealing_without_compiled_loops_repairs_a_wheel(monkeypatch):
+    import unimatrix_zero.anneal as anneal_module
+    monkeypatch.setattr(anneal_module, "USE_KERNEL", False)
+    parameters = (12, 6, 3, 4)
+    tickets: list = []
+    generate(parameters, tickets, [], GenerateOptions(), collect([]), lambda: False)
+    repaired = anneal(parameters, tickets[1:], 20.0, np.random.default_rng(1))
+    assert repaired is not None and len(repaired) == len(tickets) - 1
+    assert count_uncovered(*parameters, repaired) == 0
+
+
+def test_compiled_changes_keep_the_counts_right():
+    # After many changes the cover counts must match a recount from the lines.
+    from unimatrix_zero import kernel
+    if not kernel.available:
+        pytest.skip("numba is not installed")
+    import unimatrix_zero.anneal as anneal_module
+    for parameters in [(12, 6, 3, 5), (11, 5, 4, 4), (9, 4, 2, 3), (10, 6, 6, 8)]:
+        pool, pick, match, hits = parameters
+        rng = np.random.default_rng(7)
+        lines = np.sort(np.array([rng.permutation(pool)[:pick] for _ in range(6)], dtype=np.int64), axis=1)
+        engine = anneal_module._counts(parameters, lines)
+        best = lines.copy()
+        kernel.seed_random(11)
+        # A short list of uncovered combinations, so that it fills up and is remade.
+        open_ranks = np.flatnonzero(engine._count == 0)[:5].copy()
+        fixed = lines[0].copy()                          # line 0 is locked
+        uncovered, best_uncovered, open_size = kernel.anneal_moves(
+            lines, np.arange(1, 6), engine._count, open_ranks, open_ranks.size, 2_000, 0.5, 0.5, 4,
+            pool, match, hits, engine._binom, engine.uncovered, best, engine.total,
+        )
+        assert 0 <= open_size <= open_ranks.size
+        assert np.array_equal(lines[0], fixed) and np.array_equal(best[0], fixed)
+        assert all(len(set(line)) == pick and list(line) == sorted(line) for line in lines.tolist())
+        recount = anneal_module._counts(parameters, lines)
+        assert np.array_equal(recount._count, engine._count)
+        assert uncovered == recount.uncovered >= best_uncovered
+        assert anneal_module._counts(parameters, best).uncovered == best_uncovered
+
+
+def test_shrink_takes_out_several_lines_at_a_time(monkeypatch):
+    import unimatrix_zero.anneal as anneal_module
+    parameters = (10, 6, 4, 4)
+    wheel = [tuple(range(6))] * 40                      # stands in for a wheel; anneal is replaced
+    attempts = []
+
+    def fake_anneal(parameters, tickets, seconds, rng, cancel, locked):
+        attempts.append(len(tickets))
+        return list(tickets) if len(tickets) >= 28 else None
+
+    monkeypatch.setattr(anneal_module, "anneal", fake_anneal)
+    monkeypatch.setattr(anneal_module, "_needed", lambda parameters, tickets, locked: [True] * len(tickets))
+    smaller = shrink(parameters, wheel, 1.0)
+    # 1, 2, 4 lines out; 8 fails; 4 works, then fails; 2 fails; 1 works, then fails.
+    assert attempts == [39, 37, 33, 25, 29, 25, 27, 28, 27]
+    assert len(smaller) == 28
+
+
+def test_optimise_makes_a_saved_wheel_smaller_without_rebuilding(tmp_path, capsys):
+    results = str(tmp_path)
+    assert cli.main(["10", "6", "4", "4", "--results", results, "--no-report"]) == 0
+    path = _saved(tmp_path, 10, 6, 4, 4)
+    before = path.read_text()
+    assert cli.main(["10", "6", "4", "4", "--results", results]) == 1          # still refused
+    assert "--optimise" in capsys.readouterr().out
+    assert cli.main(["10", "6", "4", "4", "--results", results, "--optimise", "--optimise-seconds", "2", "--optimise-attempts", "1"]) == 0
+    assert "Starting from the 23 lines" in capsys.readouterr().out
+    # The smaller wheel is a new file named after its line count; the first is kept.
+    first, path = path, _saved(tmp_path, 10, 6, 4, 4)
+    _, tickets = report_module.read_result(path.read_text())
+    assert len(tickets) < 23 and count_uncovered(10, 6, 4, 4, tickets) == 0
+    assert (first.name, path.name) == ("10,06,04,04=23.txt", f"10,06,04,04={len(tickets)}.txt")
+    assert first.read_text() == before
+    assert not _partial(tmp_path, 10, 6, 4, 4).exists()
+    # The file records the run and its settings ...
+    text = path.read_text()
+    assert re.search(
+        r"^Optimisation runs:\n  1: 23 to %d lines in .+ \(2 seconds per attempt, "
+        r"stop after 1 failed attempt\)$" % len(tickets), text, re.MULTILINE,
+    )
+    # ... and a later run that finds nothing smaller is added, wheel and report kept.
+    report_before = text.partition("Coverage report")[2]
+    assert cli.main(["10", "6", "4", "4", "--results", results, "--optimise",
+                     "--optimise-seconds", "0.3", "--optimise-attempts", "2"]) in (0,)
+    text = _saved(tmp_path, 10, 6, 4, 4).read_text()
+    _, again = report_module.read_result(text)
+    assert len(again) <= len(tickets) and count_uncovered(10, 6, 4, 4, again) == 0
+    assert "  2: %d to %d lines in " % (len(tickets), len(again)) in text
+    assert "(0.3 seconds per attempt, stop after 2 failed attempts)" in text
+    if len(again) == len(tickets):
+        assert again == tickets and text.partition("Coverage report")[2] == report_before
+    assert cli.load_saved_wheel(str(path), 10, 6)[2] == [
+        row.split(": ", 1)[1] for row in text.splitlines() if re.match(r"  \d+: ", row)
+    ]
+
+
+def test_durations_can_be_read_back():
+    for seconds in (0.25, 59.0, 181.0, 7209.0, 6915.0):
+        assert cli.parse_duration(cli.format_duration(seconds)) == seconds
+    assert cli.parse_duration("nonsense") == 0.0
+
+
+@pytest.mark.parametrize("compiled", [True, False])
+def test_rearranging_leaves_locked_lines_alone_and_keeps_the_best(monkeypatch, compiled):
+    import unimatrix_zero.anneal as anneal_module
+    from unimatrix_zero import kernel
+    if compiled and not kernel.available:
+        pytest.skip("numba is not installed")
+    monkeypatch.setattr(anneal_module, "USE_KERNEL", compiled)
+    parameters = (12, 6, 3, 4)
+    rng = np.random.default_rng(4)
+    tickets = [tuple(sorted(int(n) for n in rng.permutation(12)[:6])) for _ in range(7)]
+    locked = [True, False, True, False, False, False, False]
+    before = count_uncovered(*parameters, tickets)
+    seen = []
+    lines, uncovered = anneal_module.rearrange(
+        parameters, tickets, 1.0, np.random.default_rng(2), locked=locked, improved=seen.append
+    )
+    assert lines[0] == tickets[0] and lines[2] == tickets[2] and len(lines) == 7
+    assert uncovered == count_uncovered(*parameters, lines) < before
+    assert seen == sorted(seen, reverse=True) and seen[-1] == uncovered
+    # Nothing can be done when every line is locked.
+    assert anneal_module.rearrange(parameters, tickets, 1.0, locked=[True] * 7) == (tickets, before)
+
+
+def test_shrink_keeps_locked_lines_and_their_flags_in_step():
+    parameters = (10, 6, 4, 4)
+    tickets: list = []
+    generate(parameters, tickets, [], GenerateOptions(), collect([]), lambda: False)
+    locked = [index in (0, 5, 22) for index in range(len(tickets))]
+    kept = [tickets[0], tickets[5], tickets[22]]
+    wheels = []
+    smaller = shrink(parameters, tickets, 1.0, np.random.default_rng(5), reduced=wheels.append, locked=locked)
+    assert count_uncovered(*parameters, smaller) == 0 and len(smaller) < len(tickets)
+    assert len(locked) == len(smaller) and wheels[-1] == smaller
+    assert [line for line, is_locked in zip(smaller, locked) if is_locked] == kept
+
+
+def test_window_optimizer_completes_a_wheel_then_makes_it_smaller(monkeypatch):
+    parameters = (10, 6, 4, 4)
+    full: list = []
+    generate(parameters, full, [], GenerateOptions(), collect([]), lambda: False)
+    tickets = full[:-1]                                # one line short of complete
+    locked = [index == 0 for index in range(len(tickets))]
+    events: list = []
+    monkeypatch.setattr("unimatrix_zero.generator.FAILURES_ALLOWED", 1)
+    optimize_wheel(parameters, tickets, locked, 2.0, collect(events), lambda: False, np.random.default_rng(1))
+    wheels = [event for event in events if event[0] == "wheel"]
+    statuses = [event[1] for event in events if event[0] == "status"]
+    final, final_locks = wheels[-1][1], wheels[-1][2]
+    assert statuses[0] > 0 and statuses[-1] == 0
+    assert count_uncovered(*parameters, final) == 0 and len(final) < len(tickets)
+    assert final[0] == tickets[0] and final_locks == [True] + [False] * (len(final) - 1)
+    assert events[-1][0] == "note" and "No smaller wheel found" in events[-1][1]
+
+
+def test_window_optimizer_refuses_a_fully_locked_wheel():
+    with pytest.raises(CoverError):
+        optimize_wheel((10, 6, 4, 4), [(0, 1, 2, 3, 4, 5)], [True], 1.0, collect([]), lambda: False)
+
+
+def test_shrink_ends_after_the_failures_allowed(monkeypatch):
+    import unimatrix_zero.anneal as anneal_module
+    wheel = [tuple(range(6))] * 30                      # stands in for a wheel; anneal is replaced
+    attempts = []
+
+    def fake_anneal(parameters, tickets, seconds, rng, cancel, locked):
+        attempts.append(len(tickets))
+        return list(tickets) if len(tickets) >= 28 else None
+
+    monkeypatch.setattr(anneal_module, "anneal", fake_anneal)
+    monkeypatch.setattr(anneal_module, "_needed", lambda parameters, tickets, locked: [True] * len(tickets))
+    smaller = shrink((10, 6, 4, 4), wheel, 1.0, failures_allowed=3)
+    # 29 works; 27 fails (two lines out); 28 works; then 27 fails three times running.
+    assert attempts == [29, 27, 28, 27, 27, 27]
+    assert len(smaller) == 28
+
+
+def test_annealing_gives_up_when_time_runs_out():
+    assert anneal((10, 6, 4, 4), [(0, 1, 2, 3, 4, 5)], 0.2, np.random.default_rng(0)) is None
+
+
+def test_shrink_never_returns_an_incomplete_or_larger_wheel():
+    parameters = (10, 6, 4, 4)
+    tickets: list = []
+    generate(parameters, tickets, [], GenerateOptions(), collect([]), lambda: False)
+    seen = []
+    smaller = shrink(parameters, tickets, 1.0, np.random.default_rng(5), reduced=lambda wheel: seen.append(len(wheel)))
+    assert count_uncovered(*parameters, smaller) == 0
+    assert engine_module.minimum_lines(*parameters) <= len(smaller) < len(tickets)
+    assert seen == sorted(seen, reverse=True) and seen[-1] == len(smaller)
+
+
+def test_percentages_are_never_rounded_onto_complete_or_nothing():
+    assert report_module.shown_percent(91388 / 91390 * 100) == 99.99
+    assert report_module.shown_percent(1 / 3838380 * 100) == 0.01
+    assert report_module.shown_percent(100.0) == 100.0
+    assert report_module.shown_percent(0.0) == 0.0
+    assert report_module.shown_percent(62.2075) == 62.21
+    # A row that is two combinations short of complete must not read 100.00.
+    row = report_module.HitRow(4, 4, tested=91390, covered=91388, fewest=0)
+    report = report_module.CoverageReport(40, 10, 4, 4, 1, rows=[row], best_match=[2, 0, 0, 0, 91388], number_use=[1] * 40)
+    text = report_module.format_report(report)
+    assert "| 99.99 " in text and "| 100.00 " not in text
+
+
+def test_report_states_the_fewest_possible_lines():
+    fano = [(0, 1, 2), (0, 3, 4), (0, 5, 6), (1, 3, 5), (1, 4, 6), (2, 3, 6), (2, 4, 5)]
+    text = report_module.format_report(report_module.build_report(7, 3, 2, 2, fano))
+    assert "fewer than 7 lines: this one is as small as possible" in text
+    text = report_module.format_report(report_module.build_report(7, 3, 2, 2, fano + [(0, 1, 3)]))
+    assert "fewer than 7 lines (a floor" in text
+
+
+@pytest.mark.parametrize("v,k,t,m", PARAMETER_SETS)
+def test_numpy_scoring_matches_compiled_scoring(v, k, t, m, monkeypatch):
+    if not engine_module.kernel.available:
+        pytest.skip("numba is not installed")
+    engine = build_engine((v, k, t, m), random_tickets(v, k, 3, seed=8))
+    # Random order, repeats and neighbours: every way two tickets can overlap.
+    rows = np.array(random_tickets(v, k, 60, seed=9) + sorted(random_tickets(v, k, 60, seed=10)), dtype=np.uint8)
+    rows = np.concatenate([rows, rows[:5], rows[:5]])
+    positions = np.arange(comb(v, k))
+    compiled = engine.gains(rows).tolist()
+    engine.best_ticket()
+    compiled_scores = engine.gains(engine._tickets_at(positions)).tolist()
+    monkeypatch.setattr(engine_module, "USE_KERNEL", False)
+    assert engine.gains(rows).tolist() == compiled
+    assert engine.gains(engine._tickets_at(positions)).tolist() == compiled_scores
+
+
+@pytest.mark.parametrize("v,k,t,m", [(9, 4, 2, 3), (10, 5, 3, 4), (11, 6, 5, 6), (12, 6, 3, 6)])
+def test_full_search_is_the_same_without_compiled_scoring(v, k, t, m, monkeypatch):
+    def wheel():
+        tickets: list = []
+        generate((v, k, t, m), tickets, [], GenerateOptions(), collect([]), lambda: False)
+        return tickets
+
+    compiled = wheel()
+    monkeypatch.setattr(engine_module, "USE_KERNEL", False)
+    assert wheel() == compiled
+
+
+@pytest.mark.parametrize("pool", [7, 9, 12, 20, 31])
+def test_symmetric_layouts_rearrange_the_numbers(pool):
+    found = list(layouts(pool))
+    assert found
+    for layout in found:
+        assert layout.generators
+        assert all(sorted(generator) == list(range(pool)) for generator in layout.generators)
+
+
+def _in_blocks(pool):
+    """The layouts without the ring with a number outside, which comes last where there is one."""
+    return [layout for layout in layouts(pool) if "outside" not in layout.name]
+
+
+def test_a_ring_with_a_number_outside_changes_places_in_many_ways():
+    # 20 numbers: a ring of 19 and one outside, 20 x 19 x 9 orders of them.  6 numbers: 60.
+    for pool, orders in ((20, 3420), (6, 60)):
+        layout = list(layouts(pool))[-1]
+        assert layout.apart and layout.name == (
+            f"one ring of {pool - 1} and a number outside: turned, multiplied and turned inside out")
+        reached = {tuple(range(pool))}
+        frontier = list(reached)
+        while frontier:
+            new = [tuple(generator[n] for n in order) for order in frontier
+                   for generator in layout.generators]
+            frontier = [order for order in set(new) if order not in reached]
+            reached.update(frontier)
+        assert len(reached) == orders
+    # Only where the ring is a prime number long.
+    for pool in (10, 16, 21):
+        assert _in_blocks(pool) == list(layouts(pool))
+    # The few groups of lines it leaves are enough for a complete wheel.
+    search = OrbitSearch((8, 4, 4, 5), list(layouts(8))[-1].generators, False)
+    search.run(0.2, (0.5, 0.03), 3, lambda: False)
+    assert count_uncovered(8, 4, 4, 5, search.wheel()) == 0
+
+
+def test_blocks_in_any_order_can_be_put_in_every_order():
+    apart = [layout for layout in _in_blocks(14) if layout.apart]
+    assert [layout.name for layout in apart] == [
+        "3 blocks of 4 in any order, 2 numbers left over",
+        "3 blocks of 4 in any order, 2 numbers left over: pairs swapped in all at once",
+    ]
+    # Layouts that were there before come first, and none of them is tried apart.
+    names = [layout.name for layout in _in_blocks(14)]
+    assert names[-2:] == [layout.name for layout in apart]
+    reached = {tuple(range(14))}
+    frontier = list(reached)
+    while frontier:
+        new = [tuple(generator[n] for n in order) for order in frontier
+               for generator in apart[0].generators]
+        frontier = [order for order in set(new) if order not in reached]
+        reached.update(frontier)
+    # The three blocks in all six orders, the numbers within a block staying in step.
+    assert len(reached) == 6
+    assert all(order[12:] == (12, 13) for order in reached)
+    assert {tuple(n // 4 for n in order[:12:4]) for order in reached} == set(itertools.permutations(range(3)))
+    assert all(order[at + step] == order[at] + step for order in reached
+               for at in (0, 4, 8) for step in range(4))
+    assert not list(layout for layout in layouts(11) if layout.apart)      # two blocks only
+
+
+def test_blocks_turned_and_stepped_change_places_in_twenty_ways():
+    names = [layout.name for layout in _in_blocks(20)]
+    assert names[-1] == "5 blocks of 4 turned and stepped: pairs swapped in all at once"
+    assert not any("stepped" in layout.name for layout in layouts(16))      # four blocks only
+    layout = _in_blocks(20)[-1]
+    assert layout.apart
+    reached = {tuple(range(20))}
+    frontier = list(reached)
+    while frontier:
+        new = [tuple(generator[n] for n in order) for order in frontier
+               for generator in layout.generators]
+        frontier = [order for order in set(new) if order not in reached]
+        reached.update(frontier)
+    # Twenty orders of the blocks, each with the four ways of swapping the pairs.
+    assert len(reached) == 80
+    assert len({tuple(n // 4 for n in order[::4]) for order in reached}) == 20
+    # Seven blocks go to twice their place, eight to three times it (twice would
+    # land two together), and six to neither.
+    for pool, expected in ((28, 2), (32, 3)):
+        stepped = _in_blocks(pool)[-1]
+        assert "turned and stepped" in stepped.name
+        assert sorted(stepped.generators[2]) == list(range(pool))
+        assert stepped.generators[2][4] == expected * 4
+    assert not any("stepped" in layout.name for layout in layouts(24))
+
+
+def test_a_search_kept_to_smaller_orbits_builds_from_those_alone():
+    parameters = (12, 6, 5, 6)
+    search = OrbitSearch(parameters, next(layouts(12)).generators, True)
+    sizes = symmetric_module._smaller_sizes(search)
+    assert sizes and max(sizes) < search.line_size.max()
+    assert len(sizes) <= symmetric_module.SMALLER_BUILDS
+    symmetric_module._seed(5)
+    search.keep_to(sizes[0])
+    search._try(1.0, 0.1, 2_000)
+    assert search.taken.any() and search.line_size[search.taken].max() <= sizes[0]
+    # Starting from nothing lets every orbit in again.
+    search._empty()
+    assert search._free.size == search.line_size.size
+
+
+def test_trying_a_layout_leaves_the_search_on_its_smallest_wheel():
+    parameters = (12, 6, 5, 6)
+    search = OrbitSearch(parameters, next(layouts(12)).generators, True)
+    symmetric_module._seed(5)
+    symmetric_module._tried(search, 0.2, lambda: False)
+    wheel = search.wheel()
+    assert len(wheel) == search.best_lines == search.lines_now
+    assert count_uncovered(*parameters, wheel) == 0
+    assert search._free.size == search.line_size.size
+
+
+def test_lines_of_a_wheel_built_in_blocks():
+    fixed, choose = symmetric_module.block_lines(5)
+    # Two whole blocks and a pair of a third: 5 x 6 x 2.  A pair of every block, evenly: 16.
+    assert len(fixed) == len(set(fixed)) == 60 + 16
+    assert len(choose) == len(set(choose)) == 4 ** 5
+    assert all(len(set(line)) == 10 and list(line) == sorted(line) for line in fixed + choose)
+    in_blocks = [[sum(1 for number in line if number // 4 == block) for block in range(5)]
+                 for line in fixed]
+    assert sum(1 for counts in in_blocks if sorted(counts) == [0, 0, 2, 4, 4]) == 60
+    assert (0, 1, 2, 3, 4, 5, 6, 7, 10, 11) in fixed and (0, 1, 2, 3, 4, 5, 6, 7, 9, 10) not in fixed
+    pairs = [line for line in fixed if all(number ^ 1 in line for number in line)
+             and all(sum(1 for number in line if number // 4 == block) == 2 for block in range(5))]
+    assert len(pairs) == 16
+    assert all(sum(1 for number in line if number % 4 == 2) % 2 == 0 for line in pairs)
+    # To choose from: one number of each pair of every block.
+    assert all(sum(1 for number in line if number // 2 == pair) == 1
+               for line in choose for pair in range(10))
+    fixed, choose = symmetric_module.block_lines(3)
+    assert (len(fixed), len(choose)) == (3 * 2 * 2 + 4, 64)
+
+
+def test_block_build_is_seeded_and_complete_and_only_for_wheels_that_suit():
+    parameters = (12, 6, 4, 6)
+    notes: list[str] = []
+    wheel = symmetric_module.block_build(parameters, 0.2, 3, note=notes.append)
+    assert wheel and len(set(wheel)) == len(wheel) and count_uncovered(*parameters, wheel) == 0
+    assert wheel == symmetric_module.block_build(parameters, 0.2, 3)
+    fixed, choose = symmetric_module.block_lines(3)
+    assert set(fixed) <= set(wheel) <= set(fixed) | set(choose)
+    assert notes[0] == "3 blocks of 4 as two pairs each: 16 lines are fixed, the rest are chosen from 64"
+    assert notes[-1] == f"3 blocks of 4 as two pairs each: {len(wheel)} lines"
+    assert symmetric_module.block_build(parameters, 0.2, 3, cancel=lambda: True) is None
+    # Only wanted if smaller than a wheel there already is: 16 lines are always there.
+    assert symmetric_module.block_build(parameters, 0.2, 3, below=16) is None
+    assert symmetric_module.block_build(parameters, 0.2, 3, below=17) == wheel
+    # Nearly every number right: the lines to choose from cannot cover what is left.
+    assert symmetric_module.block_build((12, 6, 5, 6), 0.2) is None
+    # An even number of blocks, numbers left over, a line that is not half, another number picked.
+    for unsuitable in ((16, 8, 6, 8), (14, 7, 5, 7), (12, 5, 4, 6), (12, 6, 4, 5)):
+        assert symmetric_module.block_build(unsuitable, 0.2) is None
+
+
+def test_symmetric_build_keeps_the_smaller_of_the_two_builds(monkeypatch):
+    small = [(0, 1, 2, 3, 4, 5)]
+    large = [(0, 1, 2, 3, 4, 5), (6, 7, 8, 9, 10, 11)]
+    larger = large + [(0, 1, 2, 6, 7, 8)]
+
+    def layouts_give(wheels):
+        def build(parameters, seconds, seed, cancel, found, note):
+            for wheel in wheels:
+                found(list(wheel))
+            return list(wheels[-1])
+        monkeypatch.setattr(symmetric_module, "_layout_build", build)
+
+    def blocks_give(wheel):
+        monkeypatch.setattr(symmetric_module, "block_build", lambda *args: wheel)
+
+    def halves_give(wheel):
+        monkeypatch.setattr(symmetric_module, "half_build", lambda *args: wheel)
+
+    halves_give(None)
+
+    seen: list[int] = []
+    notes: list[str] = []
+    blocks_give(large)
+    layouts_give([larger, large])
+    # The same size: the symmetric wheel.  Nothing as large as the block wheel is passed on.
+    result = symmetric_build((12, 6, 4, 6), found=lambda wheel: seen.append(len(wheel)))
+    assert result == large and seen == [2]
+    layouts_give([larger])
+    assert symmetric_build((12, 6, 4, 6), note=notes.append) == large
+    assert notes == ["Keeping the wheel that was not built by symmetry: 2 lines, against 3"]
+    seen.clear()
+    layouts_give([larger, small])
+    assert symmetric_build((12, 6, 4, 6), found=lambda wheel: seen.append(len(wheel))) == small
+    assert seen == [2, 1]
+    blocks_give(None)
+    seen.clear()
+    assert symmetric_build((12, 6, 4, 6), found=lambda wheel: seen.append(len(wheel))) == small
+    assert seen == [3, 1]
+
+    def too_large(*args):
+        raise EngineError("too large")
+    monkeypatch.setattr(symmetric_module, "_layout_build", too_large)
+    with pytest.raises(EngineError):
+        symmetric_build((12, 6, 4, 6))
+    blocks_give(large)
+    assert symmetric_build((12, 6, 4, 6)) == large
+    # Of the halves and the blocks, the smaller; the halves if they are the same size.
+    monkeypatch.setattr(symmetric_module, "_layout_build", lambda *args: list(larger))
+    halves_give(small)
+    assert symmetric_build((12, 6, 4, 6)) == small
+    halves_give(larger)
+    assert symmetric_build((12, 6, 4, 6)) == large
+    halves_give([(6, 7, 8, 9, 10, 11), (0, 1, 2, 3, 4, 5)])
+    assert symmetric_build((12, 6, 4, 6)) == [(6, 7, 8, 9, 10, 11), (0, 1, 2, 3, 4, 5)]
+
+
+def test_lines_made_from_the_halves_of_a_grid():
+    grid = symmetric_module.half_lines(4, 0)
+    # 30 halves of 16 points; with each its other half; two points together in 7.
+    assert len(set(grid)) == 30 and all(len(line) == 8 for line in grid)
+    assert all(tuple(sorted(set(range(16)) - set(line))) in grid for line in grid)
+    assert {sum(1 for line in grid if a in line and b in line)
+            for a, b in itertools.combinations(range(16), 2)} == {7}
+    lines = symmetric_module.half_lines(4, 2)
+    assert len(set(lines)) == 30 and all(len(set(line)) == 10 for line in lines)
+    assert {number for line in lines for number in line} == set(range(20))
+    assert all(tuple(sorted(set(range(20)) - set(line))) in lines for line in lines)
+    # A point made into three numbers: its first two go together, the third without them.
+    for first in (0, 3):
+        assert all((first in line) == (first + 1 in line) != (first + 2 in line) for line in lines)
+
+
+def test_half_build_gives_the_halves_where_they_cover_everything():
+    notes: list[str] = []
+    wheel = symmetric_module.half_build((12, 6, 4, 6), note=notes.append)
+    assert wheel == sorted(symmetric_module.half_lines(3, 2))
+    assert count_uncovered(12, 6, 4, 6, wheel) == 0
+    assert notes == ["Halves of a grid of yes/no answers: 14 lines"]
+    # The smallest grid whose halves are enough is taken.
+    assert len(symmetric_module.half_build((12, 6, 3, 6))) == 6
+    # Nearly every number right, a line that is not half, another number picked: none.
+    for unsuitable in ((12, 6, 5, 6), (12, 5, 4, 6), (12, 6, 4, 5)):
+        assert symmetric_module.half_build(unsuitable) is None
+    assert symmetric_module.half_build((12, 6, 4, 6), cancel=lambda: True) is None
+
+
+def test_a_wheel_that_leaves_a_little_uncovered_is_mended():
+    parameters = (10, 5, 4, 5)
+    wheel = sorted(symmetric_module.half_lines(3, 1))
+    everything = set(range(10))
+    # Spoil it: one number of a line swapped for another, and its complement to match.
+    for line in wheel:
+        spoilt = tuple(sorted(set(line) - {line[-1]} | {min(everything - set(line))}))
+        others = [other for other in wheel
+                  if set(other) not in (set(line), everything - set(line))]
+        damaged = sorted(others + [spoilt, tuple(sorted(everything - set(spoilt)))])
+        if len(set(damaged)) == len(wheel) and count_uncovered(*parameters, damaged):
+            break
+    else:
+        pytest.fail("no line spoils the wheel")
+    mended = symmetric_module._mended(parameters, damaged, 0.5, 3, lambda: False)
+    assert mended and len(set(mended)) == len(wheel)
+    assert count_uncovered(*parameters, mended) == 0
+    assert all(tuple(sorted(everything - set(line))) in mended for line in mended)
+    assert mended == symmetric_module._mended(parameters, damaged, 0.5, 3, lambda: False)
+    assert symmetric_module._mended(parameters, damaged, 0.5, 3, lambda: True) is None
+
+
+def test_building_again_is_seeded_and_gives_a_complete_wheel():
+    parameters = (12, 6, 5, 6)
+    search = OrbitSearch(parameters, next(layouts(12)).generators, True)
+    again = symmetric_module._built_again(search, 0.2, 3, lambda: False)
+    assert again and count_uncovered(*parameters, again) == 0
+    assert again == symmetric_module._built_again(search, 0.2, 3, lambda: False)
+    # The search it was given is left as it was.
+    assert search.best_lines == symmetric_module.NO_WHEEL
+    assert symmetric_module._built_again(search, 0.2, 3, lambda: True) is None
+
+
+def test_work_done_apart_leaves_the_random_numbers_of_this_thread_alone():
+    def draw():
+        return [float(value) for value in symmetric_module._random_numbers(3)]
+
+    symmetric_module._seed(11)
+    expected = draw() + draw()
+    symmetric_module._seed(11)
+    first = draw()
+    apart: list = []
+    symmetric_module._apart(lambda: apart.extend(draw()), 11)
+    assert first + draw() == expected
+    assert apart == first                              # seeded the same, in its own thread
+
+
+@pytest.mark.parametrize("pool,r,complement", [(9, 4, False), (8, 4, True), (10, 3, False)])
+def test_subset_orbits_match_brute_force(pool, r, complement):
+    generators = next(layouts(pool)).generators
+    orbits = subset_orbits(pool, r, generators, complement)
+
+    def images(subset):
+        yield from (tuple(sorted(generator[n] for n in subset)) for generator in generators)
+        if complement:
+            yield tuple(n for n in range(pool) if n not in subset)
+
+    expected = {}
+    for subset in itertools.combinations(range(pool), r):
+        if subset not in expected:
+            orbit, waiting = {subset}, [subset]
+            while waiting:
+                for image in images(waiting.pop()):
+                    if image not in orbit:
+                        orbit.add(image)
+                        waiting.append(image)
+            expected.update(dict.fromkeys(orbit, frozenset(orbit)))
+    rows = [tuple(int(n) for n in row) for row in orbits.rows]
+    assert sorted(rows) == sorted(expected)
+    for orbit in range(orbits.size.size):
+        members = {rows[rank] for rank in np.flatnonzero(orbits.index == orbit)}
+        assert members == expected[rows[orbits.first[orbit]]]
+        assert orbits.size[orbit] == len(members)
+
+
+def test_orbit_search_keeps_the_counts_right_and_the_wheel_symmetric():
+    parameters = (12, 6, 5, 6)                       # the complement is a symmetry here
+    generators = next(layouts(12)).generators
+    search = OrbitSearch(parameters, generators, True)
+    search.run(1.0, (0.5, 0.03), 3)
+    wheel = search.wheel()
+    assert len(wheel) == search.best_lines and count_uncovered(*parameters, wheel) == 0
+    lines = set(wheel)
+    for line in wheel:
+        assert tuple(n for n in range(12) if n not in line) in lines
+        assert all(tuple(sorted(g[n] for n in line)) in lines for g in generators)
+    # The running totals agree with the wheel the search is on now.
+    now = np.flatnonzero(search.taken)
+    assert search.state[1] == search.line_size[now].sum()
+    covering = np.zeros_like(search.covering)
+    for orbit in now:
+        covering[search.flat[search.starts[orbit]:search.starts[orbit + 1]]] += 1
+    assert np.array_equal(covering, search.covering)
+    assert search.state[2] == search.draw_size[covering == 0].sum()
+
+
+def test_polishing_in_complement_pairs_keeps_the_wheel_complete():
+    parameters = (12, 6, 5, 6)
+    tickets: list = []
+    generate(parameters, tickets, [], GenerateOptions(), collect([]), lambda: False)
+    search = OrbitSearch(parameters, (), True)
+    search.start_from(tickets)                       # made symmetric: every line and its complement
+    start = search.best_lines
+    assert start <= 2 * len(tickets) and search.lines_now == start
+    search.polish(1.5)
+    wheel = search.wheel()
+    assert len(wheel) == search.best_lines < start
+    assert count_uncovered(*parameters, wheel) == 0
+    assert all(tuple(n for n in range(12) if n not in line) in set(wheel) for line in wheel)
+    search.back_to_best()
+    assert search.lines_now == search.best_lines and search.state[2] == 0
+
+
+def test_twin_searches_share_the_orbits_and_keep_their_own_wheels():
+    parameters = (12, 6, 5, 6)
+    search = OrbitSearch(parameters, (), True)
+    search.run(0.5, (0.5, 0.03), 2)
+    lines = search.best_lines
+    twin = search.twin()
+    assert twin.flat is search.flat and twin.lines is search.lines
+    assert twin.best_lines == symmetric_module.NO_WHEEL and not twin.taken.any()
+    twin.start_from(search.wheel())
+    twin.polish(0.5)
+    assert search.best_lines == lines and search.wheel() != [] and twin.best_lines <= lines
+    assert count_uncovered(*parameters, twin.wheel()) == 0
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_polish_wheel_works_in_rounds_and_returns_the_smallest_wheel(workers):
+    parameters = (12, 6, 5, 6)
+    tickets: list = []
+    generate(parameters, tickets, [], GenerateOptions(), collect([]), lambda: False)
+    notes: list = []
+    smaller: list = []
+    wheel = polish_wheel(
+        parameters, tickets, 0.4, found=smaller.append, note=notes.append, workers=workers,
+        chains=1
+    )
+    assert count_uncovered(*parameters, wheel) == 0
+    assert len(wheel) <= len(tickets)
+    assert all(count_uncovered(*parameters, found) == 0 for found in smaller)
+    assert (smaller[-1] == wheel) if smaller else (wheel == sorted(tickets))
+    rounds = [note for note in notes if note.startswith("Polishing in complement pairs, round")]
+    # It stops after three rounds in a row that found nothing.
+    assert len(rounds) >= 3 and all("(nothing smaller)" in note for note in rounds[-3:])
+    assert all("(nothing smaller)" not in note for note in rounds[:-3][-1:])
+
+
+def test_polish_wheel_done_several_times_over_gives_the_smallest_of_them():
+    parameters = (12, 6, 5, 6)
+    tickets: list = []
+    generate(parameters, tickets, [], GenerateOptions(), collect([]), lambda: False)
+    alone = [polish_wheel(parameters, tickets, 0.4, workers=2, seed=seed, chains=1) for seed in (7, 8)]
+    notes: list = []
+    smaller: list = []
+    both = polish_wheel(parameters, tickets, 0.4, found=smaller.append, note=notes.append,
+                        workers=2, seed=7, chains=2)
+    # Each is the polish it would be alone, with seeds 7 and 8; the first wins a tie.
+    assert both == min(alone, key=len)
+    assert (smaller[-1] == both) if smaller else (both == sorted(tickets))
+    assert [len(found) for found in smaller] == sorted({len(found) for found in smaller}, reverse=True)
+    assert any(note.startswith("Polishing in complement pairs, search 2 of 2, round 1 ") for note in notes)
+
+
+def test_polish_wheel_refuses_an_incomplete_wheel():
+    with pytest.raises(EngineError):
+        polish_wheel((12, 6, 5, 6), [(0, 1, 2, 3, 4, 5)], 0.2, workers=1)
+
+
+def test_command_line_polishes_a_saved_wheel(tmp_path, capsys):
+    arguments = ["12", "6", "5", "6", "--results", str(tmp_path)]
+    assert cli.main(arguments) == 0
+    path = _saved(tmp_path, 12, 6, 6, 5)
+
+    def saved_lines():
+        return [tuple(int(n) - 1 for n in row.split(": ")[1].split())
+                for row in path.read_text().splitlines() if re.match(r"\d+ \(", row)]
+
+    before = saved_lines()
+    capsys.readouterr()
+    assert cli.main(arguments + ["--symmetric", "--symmetric-seconds", "0.4"]) == 0
+    printed = capsys.readouterr().out
+    after = saved_lines()
+    assert f"Polishing the {len(before)} lines in complement pairs" in printed
+    assert "Keeping " not in printed                 # nothing was built
+    assert count_uncovered(12, 6, 5, 6, after) == 0 and len(after) <= len(before)
+    assert f"{len(before)} to {len(after)} lines in " in path.read_text()
+    assert "polished in complement pairs, 0.4 seconds per round" in path.read_text()
+    assert not list(tmp_path.glob("*.partial.txt"))
+
+
+def test_command_line_seed_decides_the_symmetric_wheel(tmp_path):
+    def build(folder, seed):
+        arguments = ["12", "6", "5", "6", "--symmetric", "--symmetric-seconds", "0.3", "--no-report",
+                     "--seed", str(seed), "--results", str(tmp_path / folder)]
+        assert cli.main(arguments) == 0
+        text = _saved(tmp_path / folder, 12, 6, 6, 5).read_text()
+        return [row.split(": ")[1] for row in text.splitlines() if re.match(r"\d+ \(", row)]
+
+    assert build("a", 7) == build("b", 7)
+
+
+def test_command_line_does_not_polish_a_saved_wheel_without_complement_pairs(tmp_path, capsys):
+    arguments = ["9", "3", "2", "3", "--results", str(tmp_path)]
+    assert cli.main(arguments) == 0
+    assert cli.main(arguments + ["--symmetric"]) == 1
+    assert "already exists" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("parameters", [(12, 6, 5, 6), (10, 5, 3, 4), (9, 3, 2, 3)])
+def test_symmetric_build_gives_a_complete_wheel(parameters):
+    notes: list = []
+    smaller: list = []
+    wheel = symmetric_build(
+        parameters, 0.6, 5, found=smaller.append, note=notes.append
+    )
+    assert wheel and len(set(wheel)) == len(wheel)
+    assert count_uncovered(*parameters, wheel) == 0
+    assert smaller[-1] == wheel
+    assert [len(found) for found in smaller] == sorted((len(found) for found in smaller), reverse=True)
+    assert any(note.startswith("Keeping ") for note in notes)
+
+
+def test_the_same_seed_gives_the_same_symmetric_wheel():
+    parameters = (12, 6, 5, 6)                       # relaxed and polished by several threads
+    first = symmetric_build(parameters, 0.5, 3)
+    assert symmetric_build(parameters, 0.5, 3) == first
+    assert count_uncovered(*parameters, first) == 0
+    plain = (10, 5, 3, 4)                            # relaxed in stages, one search
+    assert symmetric_build(plain, 0.5, 3) == symmetric_build(plain, 0.5, 3)
+
+
+def test_frozen_lines_stay_in_the_wheel_and_the_rest_is_searched():
+    parameters = (12, 6, 5, 6)
+    tickets: list = []
+    generate(parameters, tickets, [], GenerateOptions(), collect([]), lambda: False)
+    search = OrbitSearch(parameters, (), True)
+    search.start_from(tickets)
+    whole = search.wheel()
+    frozen = whole[:20] + [tuple(n for n in range(12) if n not in line) for line in whole[:20]]
+    frozen = sorted(set(frozen))
+    search.freeze(frozen)
+    assert search.best_lines == symmetric_module.NO_WHEEL and not search.taken.any()
+    # What the frozen lines cover is covered already, and they are not tried.
+    assert search.state[2] == count_uncovered(*parameters, frozen)
+    assert not search._frozen[search._free].any()
+    search.start_from(whole)
+    assert search.lines_now == len(whole) and search.state[1] == len(whole) - len(frozen)
+    search.polish(1.0)
+    search.run(0.5, (0.22, 0.045), 2)
+    wheel = search.wheel()
+    assert len(wheel) == search.best_lines <= len(whole)
+    assert set(frozen) <= set(wheel) and count_uncovered(*parameters, wheel) == 0
+    search.freeze(())                                # let go of them again
+    search.start_from(wheel)
+    assert search.lines_now == len(wheel) == search.state[1]
+
+
+def test_polish_wheel_keeps_frozen_lines_until_the_last_rounds():
+    parameters = (12, 6, 5, 6)
+    tickets: list = []
+    generate(parameters, tickets, [], GenerateOptions(), collect([]), lambda: False)
+    search = OrbitSearch(parameters, (), True)
+    search.start_from(tickets)
+    whole = search.wheel()
+    frozen = sorted(set(whole[:10] + [tuple(n for n in range(12) if n not in line) for line in whole[:10]]))
+    notes: list = []
+    smaller: list = []
+    wheel = polish_wheel(parameters, whole, 0.3, found=smaller.append, note=notes.append,
+                         workers=2, frozen=frozen, chains=1)
+    assert count_uncovered(*parameters, wheel) == 0 and len(wheel) <= len(whole)
+    thaw = notes.index("Letting go of the frozen lines")
+    assert thaw >= 3 and "(nothing smaller)" in notes[-1]
+    # Every wheel found while they were frozen has them all.
+    before_thaw = [found for found in smaller if len(found) >= len(wheel)]
+    assert all(count_uncovered(*parameters, found) == 0 for found in smaller)
+    assert wheel == polish_wheel(parameters, whole, 0.3, workers=2, frozen=frozen, chains=1)
+
+
+def test_lines_in_whole_orbits_of_a_layout_are_found():
+    generators = next(layouts(12)).generators
+    orbits = subset_orbits(12, 6, generators, True)
+    first = [tuple(int(n) for n in row) for row in orbits.rows[orbits.index == 0]]
+    second = [tuple(int(n) for n in row) for row in orbits.rows[orbits.index == 5]]
+    wheels = [sorted(first + second), sorted(first + second[:-1])]
+    assert sorted(symmetric_module._whole_orbits(12, generators, wheels)) == sorted(first)
+
+
+def test_the_symmetric_core_of_a_wheel_is_its_whole_orbits_and_never_all_of_it():
+    generators = next(layouts(12)).generators
+    orbits = subset_orbits(12, 6, generators, True)
+    first = [tuple(int(n) for n in row) for row in orbits.rows[orbits.index == 0]]
+    second = [tuple(int(n) for n in row) for row in orbits.rows[orbits.index == 5]]
+    core = symmetric_module.symmetric_core((12, 6, 5, 6), sorted(first + second[:-1]))
+    assert set(first) <= set(core) and not set(second) & set(core)
+    # A wheel that is all whole orbits under a layout is not frozen whole by it.
+    assert len(symmetric_module.symmetric_core((12, 6, 5, 6), sorted(first + second))) < len(first + second)
+
+
+def test_a_search_cut_short_still_gives_a_complete_wheel():
+    parameters = (12, 6, 5, 6)
+    wheel = symmetric_build(parameters, 5.0, cancel=lambda: True)
+    assert count_uncovered(*parameters, wheel) == 0
+
+
+def test_symmetric_build_refuses_wheels_that_are_too_large():
+    with pytest.raises(EngineError):
+        symmetric_build((40, 10, 5, 6), 0.1)
+
+
+def test_command_line_builds_a_symmetric_wheel(tmp_path, capsys):
+    arguments = ["12", "6", "5", "6", "--symmetric", "--symmetric-seconds", "0.5",
+                 "--results", str(tmp_path)]
+    assert cli.main(arguments) == 0
+    plain = _saved(tmp_path, 12, 6, 6, 5).read_text()
+    lines = [tuple(int(n) - 1 for n in row.split(": ")[1].split())
+             for row in plain.splitlines() if re.match(r"\d+ \(", row)]
+    assert count_uncovered(12, 6, 5, 6, lines) == 0
+    printed = capsys.readouterr().out
+    assert "Guarantee MET" in plain and "Keeping " in printed
+    assert not list(tmp_path.glob("*.partial.txt"))
+    # Full search ran as well, and the smaller of the two wheels was saved.
+    counts = re.search(r"Symmetric build: (\d+) lines; full search: (\d+) lines; keeping the (.+) wheel", printed)
+    full: list = []
+    generate((12, 6, 5, 6), full, [], GenerateOptions(), collect([]), lambda: False)
+    assert int(counts.group(2)) == len(full)
+    assert len(lines) == min(int(counts.group(1)), len(full))
+    assert counts.group(3) == ("full search" if len(full) < int(counts.group(1)) else "symmetric")
+
+
+def test_constructed_wheels_keep_to_a_limit_of_their_own(monkeypatch):
+    # The symmetric search takes larger wheels than the constructions do.
+    assert symmetric_module.CONSTRUCTED_LIMIT < symmetric_module.SUBSET_LIMIT
+    assert symmetric_module.half_build((12, 6, 4, 6)) is not None
+    monkeypatch.setattr(symmetric_module, "CONSTRUCTED_LIMIT", 10)
+    assert symmetric_module.half_build((12, 6, 4, 6)) is None
+    assert symmetric_module.block_build((12, 6, 4, 6), seconds=0.2) is None
+    # The layouts are still tried.
+    assert OrbitSearch((12, 6, 4, 6), next(layouts(12)).generators, True).line_size.size
+
+
+def test_symmetric_pairs_sets_how_large_a_symmetry_may_leave_the_wheel(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(symmetric_module, "RELATION_LIMIT", symmetric_module.RELATION_LIMIT)
+    arguments = ["10", "6", "4", "5", "--symmetric", "--symmetric-seconds", "0.3", "--no-report",
+                 "--results", str(tmp_path)]
+    # So few pairs that no layout is small enough: full search only, as for a wheel too large.
+    assert cli.main(arguments + ["--symmetric-pairs", "0.00001"]) == 0
+    assert symmetric_module.RELATION_LIMIT == 10
+    assert "Building with full search only" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        cli.main(arguments + ["--symmetric-pairs", "0"])
+
+
+def test_a_search_that_runs_out_of_memory_is_too_large(monkeypatch):
+    def no_memory(*args):
+        raise MemoryError
+
+    monkeypatch.setattr(symmetric_module, "_relation", no_memory)
+    with pytest.raises(EngineError, match="too large"):
+        OrbitSearch((12, 6, 4, 6), next(layouts(12)).generators, True)
+
+
+def test_symmetric_falls_back_to_full_search_when_the_wheel_is_too_large(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(symmetric_module, "SUBSET_LIMIT", 10)
+    arguments = ["10", "6", "4", "5", "--symmetric", "--symmetric-seconds", "0.5",
+                 "--results", str(tmp_path)]
+    assert cli.main(arguments) == 0
+    assert "Building with full search only" in capsys.readouterr().out
+    assert "Guarantee MET" in _saved(tmp_path, 10, 6, 5, 4).read_text()
+
+
+def test_export_writes_only_the_lines_beside_the_results_file(tmp_path, capsys):
+    from unimatrix_zero import export
+
+    assert cli.main(["9", "4", "2", "3", "--results", str(tmp_path)]) == 0
+    saved = cli.saved_wheel_path(str(tmp_path), (9, 4, 3, 2))
+    before = open(saved).read()
+    tickets = cli.read_wheel(before)[1]
+    capsys.readouterr()
+    assert export.main([saved]) == 0
+    target = saved[:-len(".txt")] + ".export.txt"
+    assert f"{len(tickets)} lines written to {target}" in capsys.readouterr().out
+    # One line a row, two digits a number, and nothing else; the results file as it was.
+    rows = open(target).read().splitlines()
+    assert rows == [" ".join(f"{number + 1:02d}" for number in ticket) for ticket in tickets]
+    assert open(saved).read() == before
+    # A file with no wheel in it, or no file: said, and nothing written.
+    empty = tmp_path / "empty.txt"
+    empty.write_text("nothing here\n")
+    assert export.main([str(empty), str(tmp_path / "missing.txt")]) == 1
+    assert "not exported" in capsys.readouterr().err
+    assert not (tmp_path / "empty.export.txt").exists()
+    # An exported file is not taken for a saved wheel.
+    assert cli.saved_wheel_path(str(tmp_path), (9, 4, 3, 2)) == saved
+
+
+def test_join_builds_a_wheel_from_two_saved_wheels_of_one_number_fewer(tmp_path, capsys):
+    """--join: draws without the highest number are covered by the saved wheel
+    of one number fewer, draws with it by the saved wheel of one fewer of
+    everything with the highest number added to its lines."""
+    results = str(tmp_path)
+    # Neither part is saved yet: the join says what to build and builds nothing.
+    assert cli.main(["9", "4", "3", "4", "--join", "--results", results]) == 1
+    said = capsys.readouterr().out
+    assert "8 4 3 4" in said and "8 3 2 3" in said
+    assert cli.saved_wheel_path(results, (9, 4, 4, 3)) is None
+    assert cli.main(["8", "4", "3", "4", "--no-report", "--results", results]) == 0
+    assert cli.main(["8", "3", "2", "3", "--no-report", "--results", results]) == 0
+    without = cli.load_saved_wheel(cli.saved_wheel_path(results, (8, 4, 4, 3)), 8, 4)[0]
+    with_it = cli.load_saved_wheel(cli.saved_wheel_path(results, (8, 3, 3, 2)), 8, 3)[0]
+    assert cli.main(["9", "4", "3", "4", "--join", "--no-report", "--results", results]) == 0
+    joined = cli.load_saved_wheel(cli.saved_wheel_path(results, (9, 4, 4, 3)), 9, 4)[0]
+    assert count_uncovered(9, 4, 3, 4, joined) == 0
+    assert set(joined) == set(without) | {ticket + (8,) for ticket in with_it}
+
+
+def test_join_is_refused_where_a_part_would_not_be_a_wheel(tmp_path, capsys):
+    assert cli.joined_parts((21, 10, 10, 9)) == ((20, 10, 10, 9), (20, 9, 9, 8))
+    # The second part would guarantee one number fewer than a wheel may.
+    assert cli.joined_parts((9, 4, 3, 2)) == ()
+    assert cli.main(["9", "4", "2", "3", "--join", "--results", str(tmp_path)]) == 1
+    assert "cannot be joined" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        cli.main(["9", "4", "3", "4", "--join", "--symmetric", "--results", str(tmp_path)])
+
+
+def test_reference_starts_from_a_wheel_in_the_reference_directory(tmp_path, capsys):
+    """--reference: the wheel in results/reference stands in for a build; a
+    smaller wheel goes in the results, and the reference is left as it is."""
+    results = tmp_path / "results"
+    elsewhere = str(tmp_path / "elsewhere")
+    # No reference wheel yet.
+    assert cli.main(["9", "4", "2", "3", "--reference", "--results", str(results)]) == 1
+    assert "No reference wheel" in capsys.readouterr().out
+    assert cli.main(["9", "4", "2", "3", "--no-report", "--results", elsewhere]) == 0
+    wheel = cli.load_saved_wheel(cli.saved_wheel_path(elsewhere, (9, 4, 3, 2)), 9, 4)[0]
+    # A reference with lines to spare: the wheel and every line it lacks from 1 2 3 x.
+    spare = [(0, 1, 2, last) for last in range(3, 9) if (0, 1, 2, last) not in wheel]
+    padded = sorted(wheel + spare)
+    directory = results / cli.REFERENCE_DIRECTORY
+    directory.mkdir(parents=True)
+    reference = directory / f"09,04,02,03={len(padded)}.txt"
+    text = "".join(" ".join(f"{number + 1:02d}" for number in ticket) + chr(10) for ticket in padded)
+    reference.write_text(text)
+    # Without --optimise nothing is gained, and the reference is not copied.
+    assert cli.main(["9", "4", "2", "3", "--reference", "--no-rebuild", "--no-report",
+                     "--results", str(results)]) == 0
+    assert cli.saved_wheel_path(str(results), (9, 4, 3, 2)) is None
+    assert cli.main(["9", "4", "2", "3", "--reference", "--no-rebuild", "--optimise",
+                     "--optimise-seconds", "1", "--optimise-attempts", "1", "--no-report",
+                     "--results", str(results)]) == 0
+    saved = cli.saved_wheel_path(str(results), (9, 4, 3, 2))
+    smaller = cli.load_saved_wheel(saved, 9, 4)[0]
+    assert len(smaller) < len(padded) and count_uncovered(9, 4, 2, 3, smaller) == 0
+    assert "reference wheel" in open(saved).read()
+    assert reference.read_text() == text
+    # The saved wheel is now the smaller: the reference is passed over.
+    capsys.readouterr()
+    assert cli.main(["9", "4", "2", "3", "--reference", "--results", str(results)]) == 1
+    assert "already as small" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        cli.main(["9", "4", "2", "3", "--reference", "--join", "--results", str(results)])
+
+
+def test_near_symmetries_of_a_wheel_are_found_and_it_is_rebuilt_with_them(tmp_path, capsys):
+    """A wheel that a turn of the ring leaves unchanged, with a few lines taken
+    out: the turn is no longer a symmetry but is found as a near one, and the
+    rebuilt wheel is complete."""
+    pool, pick = 9, 4
+    turn = tuple((number + 1) % pool for number in range(pool))
+    search = symmetric_module.OrbitSearch((pool, pick, 3, 4), (turn,), False)
+    symmetric_module._seed(3)
+    search.run(1.0, symmetric_module.BUILD_HEAT, 2)
+    whole = search.wheel()
+    assert count_uncovered(pool, pick, 3, 4, whole) == 0
+    wheel = whole[2:]                                 # no longer symmetric
+    near = symmetric_module.near_symmetries(pool, wheel)
+    assert near == sorted(near) and tuple(range(pool)) not in [change for _, change in near]
+    lines = set(wheel)
+    for missed, change in near[:5]:
+        moved = {tuple(sorted(change[number] for number in line)) for line in wheel}
+        assert missed == len(moved - lines)
+    generators, grown = symmetric_module.rebuild_symmetry(pool, wheel)
+    assert generators and set(wheel) <= set(grown)
+    for change in generators:
+        assert {tuple(sorted(change[number] for number in line)) for line in grown} == set(grown)
+    rebuilt = symmetric_module.rebuild_wheel((pool, pick, 3, 4), grown, 0.5, seed=1)
+    assert rebuilt is not None and count_uncovered(pool, pick, 3, 4, rebuilt) == 0
+    assert rebuilt == symmetric_module.rebuild_wheel((pool, pick, 3, 4), grown, 0.5, seed=1)
+    # From the command line: the reference is rebuilt before anything else.
+    directory = tmp_path / cli.REFERENCE_DIRECTORY
+    directory.mkdir()
+    (directory / f"09,04,03,04={len(grown)}.txt").write_text(
+        "".join(" ".join(f"{number + 1:02d}" for number in line) + chr(10) for line in grown))
+    assert cli.main(["9", "4", "3", "4", "--reference", "--symmetric-seconds", "0.5", "--no-report",
+                     "--results", str(tmp_path)]) == 0
+    assert "near symmetr" in capsys.readouterr().out
