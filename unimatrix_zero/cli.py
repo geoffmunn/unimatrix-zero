@@ -403,7 +403,9 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
         "named like a saved wheel (21,10,09,10=5925.txt) and holding its lines, one to a row. "
         "The wheel is rebuilt by way of its near symmetries (see --no-rebuild); follow with "
         "--optimise to make it smaller. The reference file is never changed; a "
-        "smaller wheel is saved in the results directory as usual. If a wheel as small as "
+        "smaller wheel is saved in the results directory as usual, and if none is found the "
+        "reference wheel itself is saved there as the result, with its coverage report. If a "
+        "wheel as small as "
         "the reference is already saved, that wheel is carried on from instead",
     )
     parser.add_argument(
@@ -685,10 +687,15 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         return 0
 
     if reference and len(tickets) >= len(reference):
-        # Nothing gained: the reference wheel is not copied into the results.
-        _remove(partial, earlier_partial)
-        print(f"No wheel smaller than the reference wheel of {len(reference)} lines was found.")
-        return 0
+        # Nothing gained: the reference wheel itself is the result, saved in the
+        # usual form with what was tried on its record.
+        print(f"No wheel smaller than the reference wheel of {len(reference)} lines was found; "
+              "the reference wheel is saved as the result.")
+        runs.append(
+            f"no smaller wheel found (the smallest was {len(tickets)} lines); these are the "
+            f"{len(reference)} lines of the reference wheel, unchanged"
+        )
+        tickets = list(reference)
 
     text = format_result(*wheel, tickets, seconds, runs)
     if not options.no_report:

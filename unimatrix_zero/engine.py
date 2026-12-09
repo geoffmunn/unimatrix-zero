@@ -33,10 +33,12 @@ from . import kernel
 MAX_POOL = 99
 # The original stopped at pick 7, match 6 and hits 7.  The engine has no such
 # limit, so the ranges are wider here; what is practical is decided by the
-# memory check in CoverageEngine.  15 keeps C(99, r) inside 64-bit integers.
+# memory check in CoverageEngine.  Picked goes up to 20; counts too large
+# for 64-bit integers are capped in _binom_table, and belong only to wheels
+# the memory check refuses anyway.
 MIN_PICK, MAX_PICK = 3, 15
 MIN_MATCH, MAX_MATCH = 2, 14
-MIN_HITS, MAX_HITS = 2, 15
+MIN_HITS, MAX_HITS = 2, 20
 MAX_SUBSET = max(MAX_PICK, MAX_HITS)
 
 # Score with the compiled routines in kernel.py when numba is installed;
@@ -107,11 +109,13 @@ def _score_pool() -> ThreadPoolExecutor:
 
 @lru_cache(maxsize=None)
 def _binom_table(max_r: int) -> np.ndarray:
-    """binom[x, r] = C(x, r) for x in 0..MAX_POOL and r in 0..max_r."""
+    """binom[x, r] = C(x, r) for x in 0..MAX_POOL and r in 0..max_r, capped
+    at the largest 64-bit integer (C(99, 17) and beyond do not fit)."""
     table = np.zeros((MAX_POOL + 1, max_r + 1), dtype=np.int64)
+    largest = int(np.iinfo(np.int64).max)
     for x in range(MAX_POOL + 1):
         for r in range(max_r + 1):
-            table[x, r] = comb(x, r)
+            table[x, r] = min(comb(x, r), largest)
     return table
 
 

@@ -355,7 +355,7 @@ def test_parameter_rules():
     cover = Cover()
     assert not cover.set_match(7) and not cover.set_hits(2)
     assert cover.set_pick(3) and (cover.match, cover.hits) == (3, 6)
-    assert not cover.set_hits(16) and not cover.set_match(15)
+    assert not cover.set_hits(21) and not cover.set_match(15)
     assert cover.set_pool(90) and cover.set_hits(7)
     cover.add_ticket((0, 1, 49))
     assert not cover.set_pick(4) and not cover.set_pool(49)
@@ -1553,10 +1553,16 @@ def test_reference_starts_from_a_wheel_in_the_reference_directory(tmp_path, caps
     reference = directory / f"09,04,02,03={len(padded)}.txt"
     text = "".join(" ".join(f"{number + 1:02d}" for number in ticket) + chr(10) for ticket in padded)
     reference.write_text(text)
-    # Without --optimise nothing is gained, and the reference is not copied.
+    # Without --optimise nothing is gained: the reference itself is saved as the result.
+    capsys.readouterr()
     assert cli.main(["9", "4", "2", "3", "--reference", "--no-rebuild", "--no-report",
                      "--results", str(results)]) == 0
-    assert cli.saved_wheel_path(str(results), (9, 4, 3, 2)) is None
+    assert "the reference wheel is saved as the result" in capsys.readouterr().out
+    kept = cli.saved_wheel_path(str(results), (9, 4, 3, 2))
+    assert kept.endswith(f"09,04,02,03={len(padded)}.txt")
+    assert sorted(cli.load_saved_wheel(kept, 9, 4)[0]) == padded
+    assert "lines of the reference wheel, unchanged" in open(kept).read()
+    # That result is as small as the reference, so --optimise carries on from it.
     assert cli.main(["9", "4", "2", "3", "--reference", "--no-rebuild", "--optimise",
                      "--optimise-seconds", "1", "--optimise-attempts", "1", "--no-report",
                      "--results", str(results)]) == 0
