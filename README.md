@@ -43,12 +43,16 @@ those numbers.
 
 | Option | Effect |
 |--------|--------|
+| `--auto` | Choose the steps from what is saved and run them in turn, keeping the smallest wheel (see Which command to use). |
 | `--optimise` (or `--optimize`) | After building the wheel, try to make it smaller (see below). Slower, usually fewer lines. If the wheel is already saved, that wheel is made smaller instead of being built again. |
 | `--optimise-attempts COUNT` | How many attempts in a row must fail before `--optimise` stops (default 10). More gives smaller, more even results; 1 is quickest. |
 | `--optimise-seconds SECONDS` | How long each attempt of `--optimise` to do without more lines may take (default 30). |
+| `--swap` | After building the wheel (and after `--optimise`, if both are given), try to make it smaller by swapping whole lines (see Swapping whole lines). If the wheel is already saved, that wheel is made smaller. |
+| `--swap-effort AMOUNT` | How much work each search of `--swap` does (default 1, about 20 minutes on eight free cores whatever the wheel). The work is counted, not timed. |
+| `--swap-heat HEAT` | Run every search of `--swap` at this heat, with different seeds, instead of at the heats worked out from the wheel. |
 | `--symmetric` | Build the wheel twice and keep the smaller: by way of a symmetric wheel (see below), and with full search as usual. Much smaller wheels where a layout suits the numbers. If the wheel is already saved and Range is twice Line length and twice Picked, that wheel is polished instead (see below). |
 | `--symmetric-seconds SECONDS` | How long each stage of `--symmetric`, and each round of polishing, may take (default 300); every layout is tried for a tenth of this first. |
-| `--seed NUMBER` | The seed of the random choices of `--symmetric` (default 2). The same seed gives the same wheel every time; another seed gives another wheel. |
+| `--seed NUMBER` | The seed of the random choices of `--symmetric` and `--swap` (default 2). The same seed gives the same wheel every time; another seed gives another wheel. |
 | `--overwrite` | Build the wheel again even if one is already saved (otherwise nothing is built). A wheel saved with the same line count is replaced; others are kept. |
 | `--restart` | Start again from nothing even if an unfinished build of this wheel was saved (see below). |
 | `--report` | Build nothing: add a coverage report to the wheel already saved for these numbers, replacing any report it has. |
@@ -56,6 +60,30 @@ those numbers.
 | `--results DIRECTORY` | Save somewhere other than `results`. |
 
 ### Which command to use
+
+If you do not want to choose, use `--auto`:
+
+```
+python -m unimatrix_zero 20 10 8 11 --auto
+```
+
+It looks at what is there and says what it chose:
+
+| What is there | What `--auto` does |
+|---------------|--------------------|
+| A reference wheel in `results/reference`, and no saved wheel as small | Starts from the reference (`--reference`), then `--optimise`, then `--swap` |
+| A saved wheel (and no smaller reference) | Makes that wheel smaller: `--optimise`, then `--swap` |
+| Nothing | Builds with `--symmetric` (which builds with full search too and keeps the smaller), then `--optimise`, then `--swap` |
+
+Every step keeps the smallest wheel so far, so a step that finds nothing costs
+time and never lines. Run again, it carries on from the wheel it saved. The
+options for how long each step may take (`--optimise-seconds`,
+`--symmetric-seconds`, `--swap-effort` and the rest) still apply, and
+`--symmetric`, `--reference` or `--join` given with `--auto` choose the start
+yourself. `--symmetric-pairs` is left at its default: raise it only when a run
+says a stage was passed over as too large.
+
+The rest of this section is for choosing the steps by hand.
 
 For 20/10/9/10, and any wheel where Range is twice Line length and twice
 Picked, `--symmetric` on its own is the command to use:
@@ -179,6 +207,44 @@ Optimisation runs:
 For example 10/6/4/4 comes out of full search with 23 lines and is reduced to 20,
 the true minimum, and 22/7/5/7 goes from 276 lines to about 270. The result is always a complete wheel, but it differs from run
 to run, and more seconds per attempt can find smaller wheels.
+
+### Swapping whole lines
+
+`--swap` is a second way of making a complete wheel smaller, and reaches
+wheels `--optimise` does not: 20/10/8/11 comes out of `--optimise` with 83
+lines, which neither more time nor `--symmetric` improves, and `--swap` takes
+it to 68.
+
+```
+python -m unimatrix_zero 20 10 8 11 --swap
+```
+
+It differs from `--optimise` in three ways:
+
+1. A change swaps a whole line, not one number. A combination that is still
+   uncovered is picked and a new line is drawn from all the lines that would
+   cover it; the line that goes is the least needed of three picked at random.
+2. The heat stays the same from start to finish. At the right heat a wheel
+   wanders for a long while with one or two lines fewer, and then falls into a
+   regular arrangement that many lines come out of within seconds (20/10/8/11
+   goes from 80 lines to 68 that way). A search that cools has usually set
+   before that happens.
+3. The right heat depends on the wheel, and a little too cool or too hot finds
+   nothing. So eight searches run side by side, at 0.5 to 2 times a heat worked
+   out from the wheel (the average number of combinations that only one line
+   covers, divided by 50), and the smallest wheel any of them finds is kept.
+   The run prints the heats and what each search reached.
+
+Whenever everything is covered the least needed line is taken out and the
+search goes on from where it is. Every random choice comes from `--seed` and
+the work is counted, not timed (`--swap-effort`), so the same command gives the
+same wheel on any machine. Where one heat is seen to be the one that works,
+`--swap-heat` runs all eight searches at it with different seeds. It needs
+numba.
+
+A wheel that is already regular gains nothing: the reference wheels of
+20/10/9/11 (789 lines), 20/10/10/15 (96) and 30/10/8/10 (15516) lose no line to
+it.
 
 ### Symmetric builds
 
@@ -409,8 +475,11 @@ The reference wheel stands in for a build. It is first rebuilt by way of its
 near symmetries, if it has any (below), and `--optimise` then looks for a
 smaller wheel as it does from any saved wheel. A smaller wheel is saved in the
 results directory under its line count, with a note of the reference it
-started from; if none is found, nothing is saved. The reference file is never
-changed. If a wheel at least as small as the reference is already saved for
+started from; if none is found, the reference wheel itself is saved there as
+the result, in the usual form with its coverage report and a note of what was
+tried (20/10/9/11: the rebuild and `--optimise` reach 792 lines, so the 789 of
+the reference are saved as `results/20,10,09,11=789.txt`). The reference file
+is never changed. If a wheel at least as small as the reference is already saved for
 these numbers, that wheel is the better start and `--reference` says so: run
 `--optimise` on its own. `--reference` cannot be given with `--join` or
 `--symmetric`.
@@ -494,7 +563,7 @@ A wheel is described as range / line length / guarantee / picked:
 | Range | line length+1 .. 99 | the wheel uses the numbers 1 to Range | Pool |
 | Line length | 3 .. 15 | how many numbers are on each line | Pick |
 | Guarantee | 2 .. 14 | how many picked numbers at least one line is sure to have | Match |
-| Picked | 2 .. 15 | how many numbers are picked (drawn) from the range | Hits |
+| Picked | 2 .. 20 | how many numbers are picked (drawn) from the range | Hits |
 
 Guarantee cannot be more than Line length or Picked. The original stopped at
 Pick 7, Match 6 and Hits 7; the wider limits are an extension. The code keeps the

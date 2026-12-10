@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import threading
 import time
 from typing import Optional, Sequence
 
@@ -30,6 +31,7 @@ from .engine import CoverageEngine, EngineError, validate_parameters
 from .anneal import FAILURES_ALLOWED, shrink
 from .generator import GenerateOptions, generate
 from . import symmetric as symmetric_module
+from .swap import swap_search
 from .symmetric import (
     SEED, STAGE_SECONDS, has_complement, polish_wheel, rebuild_wheel, symmetric_build, symmetric_core,
 )
@@ -338,6 +340,15 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
     )
     parser.add_argument("picked", type=int, help="how many numbers are picked (drawn)")
     parser.add_argument(
+        "--auto", action="store_true",
+        help="choose the steps from what is there, and run them one after another, keeping "
+        "the smallest wheel: a wheel already saved is made smaller with --optimise and then "
+        "--swap; if a smaller reference wheel is in the reference directory, that is started "
+        "from instead (--reference); and with neither, the wheel is built with --symmetric "
+        "first. The run says which it chose. The other options still set how long each "
+        "step may take",
+    )
+    parser.add_argument(
         "--optimise", "--optimize", action="store_true", dest="optimise",
         help="after building the wheel, try to make it smaller: take lines out, rearrange "
         "the rest until everything is covered again, and repeat (slower, usually fewer "
@@ -358,6 +369,28 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
         "even results from run to run; 1 is quickest",
     )
     parser.add_argument(
+        "--swap", action="store_true",
+        help="after building the wheel (and after --optimise, if both are given), try to "
+        "make it smaller by swapping whole lines: a line that covers something still "
+        "uncovered comes in and the least needed of a few lines goes, at a steady heat, and "
+        "the least needed line is taken out whenever everything is covered. Eight searches "
+        "run side by side at heats that suit the wheel and the smallest wheel is kept. It "
+        "reaches wheels --optimise does not (20/10/8/11: 83 lines to 68). If the wheel is "
+        "already saved, that wheel is made smaller. The same --seed gives the same wheel "
+        "every time; Ctrl+C stops and saves the smallest wheel found so far",
+    )
+    parser.add_argument(
+        "--swap-effort", type=float, default=1.0, dest="swap_effort", metavar="AMOUNT",
+        help="with --swap: how much work each search does. The work is counted, not timed; 1 "
+        "is about 20 minutes on a machine with eight free cores, whatever the wheel "
+        "(default: %(default)g)",
+    )
+    parser.add_argument(
+        "--swap-heat", type=float, default=None, dest="swap_heat", metavar="HEAT",
+        help="with --swap: run every search at this heat, with different seeds, instead of "
+        "at the heats worked out from the wheel (which the run prints)",
+    )
+    parser.add_argument(
         "--symmetric", action="store_true",
         help="build the wheel twice and keep the smaller: by way of a symmetric wheel, and "
         "with full search as usual. For the symmetric build the numbers are laid out in "
@@ -375,7 +408,7 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--seed", type=int, default=SEED, metavar="NUMBER",
-        help="with --symmetric: the seed of its random choices. The same seed gives the same "
+        help="with --symmetric and --swap: the seed of its random choices. The same seed gives the same "
         "wheel every time, on a faster or slower machine too; another seed gives another "
         "wheel, a few lines smaller or larger (default: %(default)d)",
     )
@@ -490,6 +523,20 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     if options.report:
         return _report_saved_wheel(path, options.results, wheel)
     saved = path is not None and not options.overwrite
+    if options.auto:
+        # --auto: the steps follow from what is saved (see the help text).
+        options.optimise = options.swap = True
+        if options.join or options.symmetric or options.reference:
+            start = "as asked"
+        elif saved_wheel_path(os.path.join(options.results, REFERENCE_DIRECTORY), wheel) is not None:
+            options.reference = True
+            start = "a reference wheel is there: --reference"
+        elif saved:
+            start = "a wheel is already saved: it is made smaller"
+        else:
+            options.symmetric = True
+            start = "nothing is saved: a new build with --symmetric"
+        print(f"Auto: {start}; then --optimise, then --swap.", flush=True)
     # --reference: a wheel from the reference directory stands in for a build,
     # unless a wheel at least as small is already saved.
     reference: list[Ticket] = []
@@ -517,8 +564,8 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     parameters = (options.range, options.line_length, options.guarantee, options.picked)
     # A saved wheel can be polished only where the complement is a symmetry.
     polishing = saved and options.symmetric and has_complement(parameters)
-    if saved and not (options.optimise or polishing):
-        print(f"{path} already exists; use --optimise to make that wheel smaller, "
+    if saved and not (options.optimise or options.swap or polishing):
+        print(f"{path} already exists; use --optimise or --swap to make that wheel smaller, "
               "or --overwrite to build it again.")
         return 1
     tickets: list[Ticket] = []
@@ -668,6 +715,53 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                 lines_before, len(tickets), progress.seconds - started,
                 options.optimise_seconds, options.optimise_attempts, stopped,
             ))
+        if options.swap:
+            # Whole lines swapped at a steady heat (see swap.py).
+            print(f"Complete with {len(tickets)} lines; looking for a smaller wheel by swapping lines",
+                  flush=True)
+            lines_before, started = len(tickets), progress.seconds
+            stop = threading.Event()
+
+            def swapped(wheel: list[Ticket]) -> None:
+                # Kept in the same list, so a stopped run continues from here.
+                tickets[:] = wheel
+                progress.save()
+                print(f"Reduced to {len(wheel)} lines", flush=True)
+
+            outcome: dict[str, object] = {}
+
+            def swap() -> None:
+                try:
+                    outcome["wheel"] = swap_search(
+                        parameters, list(tickets), options.swap_effort, options.seed, options.swap_heat,
+                        cancel=stop.is_set, reduced=swapped, note=lambda text: print(text, flush=True),
+                    )
+                except EngineError as error:
+                    outcome["error"] = error
+
+            search = threading.Thread(target=swap)
+            search.start()
+            try:
+                # Waited for in short steps, so that Ctrl+C is heard.
+                while search.is_alive():
+                    search.join(0.2)
+            except KeyboardInterrupt:
+                stop.set()
+                search.join()
+                print(f"Stopped; keeping the wheel of {len(tickets)} lines", flush=True)
+            if "error" in outcome:
+                raise outcome["error"]
+            if not stop.is_set():
+                # Of several wheels as small, the one the search settles on: the same every time.
+                tickets[:] = outcome["wheel"]
+                progress.save()
+            runs.append(
+                f"{lines_before} to {len(tickets)} lines in "
+                f"{format_duration(progress.seconds - started)} (swap search, effort "
+                f"{options.swap_effort:g}, seed {options.seed}"
+                + (f", heat {options.swap_heat:g}" if options.swap_heat is not None else "")
+                + (", stopped early)" if stop.is_set() else ")")
+            )
     except EngineError as error:
         print(f"Cannot build this wheel: {error}")
         return 1
