@@ -27,7 +27,7 @@ from typing import Optional, Sequence
 
 from . import __version__
 from .cover import CoverError, Ticket, parse_cover_text
-from .engine import CoverageEngine, EngineError, validate_parameters
+from .engine import CoverageEngine, EngineError, separate_lines, validate_parameters
 from .anneal import FAILURES_ALLOWED, shrink
 from .generator import GenerateOptions, generate
 from . import symmetric as symmetric_module
@@ -515,6 +515,10 @@ def _remove(*paths: str) -> None:
             os.remove(path)
 
 
+def _counted_lines(count: int) -> str:
+    return "One line" if count == 1 else f"{count} lines"
+
+
 def main(arguments: Optional[Sequence[str]] = None) -> int:
     options = _parse(arguments)
     wheel = (options.range, options.line_length, options.picked, options.guarantee)
@@ -601,6 +605,16 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         runs.append(f"started from the {len(reference)} lines of the reference wheel {reference_path}")
         print(f"Starting from the {len(reference)} lines of the reference wheel {reference_path}")
     progress = _Progress(tickets, partial, seconds_before)
+    # A new build is over at once where lines with no number in common make a
+    # complete wheel that no wheel can be smaller than (see separate_lines).
+    proven = None
+    if not (saved or continued or reference or options.join):
+        proven = separate_lines(*parameters)
+    if proven is not None:
+        tickets[:] = proven
+        options.symmetric = options.optimise = options.swap = False
+        print(f"{_counted_lines(len(tickets))} with no number in common: a complete wheel, "
+              "and no wheel can have fewer lines.", flush=True)
     try:
         if polishing:
             # Symmetric polish of a saved wheel (see polish_wheel).
@@ -687,7 +701,7 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                 if len(full) < len(tickets):
                     tickets[:] = full
                 progress.save()
-        if continued or not saved:
+        if proven is None and (continued or not saved):
             generate(
                 parameters, tickets, [False] * len(tickets), GenerateOptions(),
                 progress.emit, lambda: False,

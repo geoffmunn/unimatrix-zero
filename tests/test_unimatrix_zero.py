@@ -1677,3 +1677,53 @@ def test_swap_and_auto_from_the_command_line(tmp_path, capsys):
                      "--results", results]) == 0
     assert "Auto: nothing is saved" in capsys.readouterr().out
     assert cli.saved_wheel_path(results, (9, 4, 3, 2)) is not None
+
+
+def test_a_layout_with_too_many_coverings_to_count_is_passed_over_at_once(monkeypatch):
+    # 30/10/2/20: a line covers 30 million combinations, and no layout leaves
+    # few enough orbits of lines; nothing may be tabulated to find that out.
+    def tabulated(*arguments, **named):
+        raise AssertionError("orbits were worked out")
+
+    monkeypatch.setattr(symmetric_module, "subset_orbits", tabulated)
+    for layout in layouts(30):
+        with pytest.raises(EngineError, match="too large"):
+            OrbitSearch((30, 10, 2, 20), layout.generators, False)
+    # With the limit lower than its orbits, a small wheel is passed over too.
+    monkeypatch.undo()
+    monkeypatch.setattr(symmetric_module, "RELATION_WORK_LIMIT", 100)
+    with pytest.raises(EngineError, match="too large"):
+        OrbitSearch((12, 6, 4, 6), next(layouts(12)).generators, True)
+    with pytest.raises(EngineError, match="too large"):
+        OrbitSearch((12, 6, 4, 6), (), True)
+
+
+def test_separate_lines_are_given_only_where_they_are_the_smallest_wheel():
+    # 30/10/2/20: ten numbers at most are on neither line, so ten are on the two.
+    assert engine_module.separate_lines(30, 10, 2, 20) == [tuple(range(10)), tuple(range(10, 20))]
+    assert engine_module.separate_lines(10, 8, 2, 8) == [tuple(range(8))]
+    # 10/5/3/4 needs seven lines, and only two can have no number in common.
+    assert engine_module.separate_lines(10, 5, 3, 4) is None
+    # Whatever is given is a complete wheel of the fewest lines there can be.
+    given = 0
+    for v, k, t, m in itertools.product(range(4, 13), range(2, 7), range(2, 5), range(2, 9)):
+        try:
+            engine_module.validate_parameters(v, k, t, m)
+        except EngineError:
+            continue
+        lines = engine_module.separate_lines(v, k, t, m)
+        if lines is not None:
+            given += 1
+            assert len(lines) == engine_module.minimum_lines(v, k, t, m)
+            assert count_uncovered(v, k, t, m, lines) == 0
+    assert given > 20
+
+
+def test_a_new_build_is_separate_lines_where_no_wheel_can_be_smaller(tmp_path, capsys):
+    results = str(tmp_path)
+    assert cli.main(["12", "4", "2", "8", "--auto", "--results", results]) == 0
+    printed = capsys.readouterr().out
+    assert "2 lines with no number in common" in printed and "Auto:" in printed
+    path = cli.saved_wheel_path(results, (12, 4, 8, 2))
+    assert path.endswith("=2.txt")
+    assert cli.load_saved_wheel(path, 12, 4)[0] == [(0, 1, 2, 3), (4, 5, 6, 7)]

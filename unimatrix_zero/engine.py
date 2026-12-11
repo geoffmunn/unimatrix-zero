@@ -239,6 +239,21 @@ def minimum_lines(v: int, k: int, t: int, m: int) -> int:
     return bound
 
 
+def separate_lines(v: int, k: int, t: int, m: int) -> Optional[list[tuple[int, ...]]]:
+    """The smallest wheel there can be, where lines with no number in common
+    make one: 0..k-1, k..2k-1 and so on (zero-based), or None.
+
+    With n such lines only v - n * k numbers are on no line, so at least
+    m - (v - n * k) of the numbers picked are on the lines; when that is more
+    than n * (t - 1), one line has t of them.  The lines are given only when n
+    is minimum_lines, which no wheel can go below.
+    """
+    count = minimum_lines(v, k, t, m)
+    if count * k > v or m - (v - count * k) <= count * (t - 1):
+        return None
+    return [tuple(range(at * k, (at + 1) * k)) for at in range(count)]
+
+
 def validate_parameters(v: int, k: int, t: int, m: int) -> None:
     """Raise EngineError unless (v, k, t, m) is a combination the program allows.
 

@@ -31,6 +31,13 @@ full search and saved in `results`, in the same layout as the earlier Unimatrix
 Zero results: a header, one numbered line per wheel line with the cover reached
 so far, the line count and the time taken (in hours, minutes and seconds).
 
+Where lines with no number in common make a complete wheel that no wheel can
+be smaller than, a new build is those lines and nothing is searched for,
+whatever options are given. 30/10/2/20 is two lines, 1 to 10 and 11 to 20: at
+most ten of the twenty numbers picked are on neither, so one line has five.
+This also builds wheels that are too large for full search, as that one is;
+its coverage report takes about six minutes (`--no-report` leaves it out).
+
 The file is named after the wheel and its line count, two digits a number, in
 the order Range, Line length, Guarantee, Picked - `results/10,06,04,04=20.txt`
 for the example, and `20,10,09,10=3080.txt` for 20 10 9 10 with 3080 lines. A

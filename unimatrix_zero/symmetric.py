@@ -157,6 +157,10 @@ SEED = 2
 # A layout whose symmetry leaves too many pairs is passed over by itself.
 SUBSET_LIMIT = 40_000_000
 RELATION_LIMIT = 60_000_000
+# How many coverings may be counted to tabulate a relation: every orbit of
+# lines counts all the combinations one line covers.  Past this a layout takes
+# hours (30/10/2/20: a line covers 30 million combinations), so it is left out.
+RELATION_WORK_LIMIT = 10_000_000_000
 # Most combinations for the wheels that are constructed (see block_build and
 # half_build), which look at every one of them many times over.
 CONSTRUCTED_LIMIT = 3_000_000
@@ -390,6 +394,34 @@ def subset_orbits(
             break
     first, index = np.unique(label, return_inverse=True)
     return Orbits(rows, index, np.bincount(index), first)
+
+
+def _covered_by_a_line(parameters: tuple[int, int, int, int]) -> int:
+    """How many combinations one line covers."""
+    pool, pick, match, hits = parameters
+    return sum(
+        comb(pick, shared) * comb(pool - pick, hits - shared)
+        for shared in range(match, min(pick, hits) + 1)
+    )
+
+
+def _fewer_than(generators: Sequence[Permutation], limit: int) -> bool:
+    """Whether the permutations make fewer than `limit` between them (the
+    order of the group they generate); no more than `limit` are worked out."""
+    if not generators:
+        return 1 < limit
+    start = tuple(range(len(generators[0])))
+    seen, fresh = {start}, [start]
+    while fresh and len(seen) < limit:
+        reached = []
+        for permutation in fresh:
+            for generator in generators:
+                image = tuple(generator[number] for number in permutation)
+                if image not in seen:
+                    seen.add(image)
+                    reached.append(image)
+        fresh = reached
+    return len(seen) < limit
 
 
 def _relation(
@@ -626,10 +658,20 @@ class OrbitSearch:
         complement: bool,
     ) -> None:
         pool, pick, _, hits = parameters
+        # Too much to tabulate (see RELATION_WORK_LIMIT)?  A symmetry of g
+        # arrangements leaves at least a g-th of the lines as orbits, so this
+        # is known before any orbit is worked out, and again once they are.
+        orbits_allowed = RELATION_WORK_LIMIT // _covered_by_a_line(parameters)
+        if orbits_allowed < comb(pool, pick) <= SUBSET_LIMIT:
+            arrangements = -(-comb(pool, pick) // (orbits_allowed + 1))
+            if _fewer_than(generators, -(-arrangements // (2 if complement else 1))):
+                raise EngineError(TOO_LARGE)
         # The largest wheels let in (see SUBSET_LIMIT) need a few gigabytes
         # here; where the machine has not got them the wheel is too large.
         try:
             self.lines = subset_orbits(pool, pick, generators, complement)
+            if self.lines.first.size > orbits_allowed:
+                raise EngineError(TOO_LARGE)
             self.draws = (
                 self.lines if hits == pick
                 else subset_orbits(pool, hits, generators, complement)
