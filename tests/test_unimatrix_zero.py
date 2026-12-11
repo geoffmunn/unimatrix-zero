@@ -13,6 +13,7 @@ import unimatrix_zero
 import unimatrix_zero.engine as engine_module
 import unimatrix_zero.report as report_module
 import unimatrix_zero.symmetric as symmetric_module
+import unimatrix_zero.swap as swap_module
 from unimatrix_zero import cli
 from unimatrix_zero.anneal import anneal, drop_unneeded_lines, shrink
 from unimatrix_zero.cover import Cover, CoverError, parse_cover_text
@@ -1612,3 +1613,117 @@ def test_near_symmetries_of_a_wheel_are_found_and_it_is_rebuilt_with_them(tmp_pa
     assert cli.main(["9", "4", "3", "4", "--reference", "--symmetric-seconds", "0.5", "--no-report",
                      "--results", str(tmp_path)]) == 0
     assert "near symmetr" in capsys.readouterr().out
+
+
+SWAP_START = [
+    (0, 1, 2, 3, 4), (0, 5, 6, 7, 8), (1, 2, 5, 6, 9), (3, 4, 7, 8, 9),
+    (1, 2, 3, 4, 5), (1, 2, 6, 7, 8), (0, 1, 2, 3, 9), (0, 1, 2, 4, 9),
+]
+
+
+@pytest.mark.skipif(not swap_module.available, reason="needs numba")
+def test_swap_search_takes_a_line_out_and_gives_the_same_wheel_every_time():
+    """10/5/3/4: the 8 lines a plain build gives come down to 7, the fewest there can be."""
+    parameters = (10, 5, 3, 4)
+    assert count_uncovered(*parameters, SWAP_START) == 0
+    seen, notes = [], []
+    wheel = swap_module.swap_search(parameters, SWAP_START, 0.0002, seed=2, reduced=seen.append, note=notes.append)
+    assert len(wheel) == 7 and len(set(wheel)) == 7 and count_uncovered(*parameters, wheel) == 0
+    assert seen and len(seen[-1]) == 7
+    # One search for each step of the ladder, reported in its order.
+    assert len(notes) == 1 + len(swap_module.HEAT_LADDER) and notes[0].startswith("8 searches")
+    assert swap_module.swap_search(parameters, SWAP_START, 0.0002, seed=2) == wheel
+    # One heat for every search, when it is given.
+    again = []
+    swap_module.swap_search(parameters, SWAP_START, 0.0001, seed=3, heat=0.2, note=again.append)
+    assert again[0].endswith(", ".join(["0.2"] * len(swap_module.HEAT_LADDER)))
+    with pytest.raises(EngineError):
+        swap_module.swap_search(parameters, SWAP_START[:5], 0.0001)
+
+
+@pytest.mark.skipif(not swap_module.available, reason="needs numba")
+def test_swap_search_counts_the_combinations_of_a_line_as_the_engine_does():
+    """Ranges past 55 keep their numbers in two words; the ranks must still be the engine's."""
+    for parameters, line in (((60, 4, 2, 3), (0, 20, 54, 59)), ((12, 5, 3, 6), (1, 4, 6, 10, 11))):
+        search = swap_module._Search(parameters, [line], 1.0, 0)
+        engine = CoverageEngine(*parameters, track_tables=False)
+        engine.add_ticket(line)
+        assert np.array_equal(search.count > 0, engine._count > 0)
+        assert int(search.state[0]) == engine.uncovered
+        assert search.wheel(1) == [line]
+
+
+@pytest.mark.skipif(not swap_module.available, reason="needs numba")
+def test_swap_and_auto_from_the_command_line(tmp_path, capsys):
+    results = str(tmp_path / "results")
+    rows = [f"{index} (0%): {' '.join(str(number + 1) for number in line)}" for index, line in enumerate(SWAP_START, 1)]
+    os.makedirs(results)
+    with open(os.path.join(results, "10,05,03,04=8.txt"), "w") as file:
+        file.write(chr(10).join(["*****"] + rows + ["*****", "Total number of lines: 8"]))
+    # A saved wheel is made smaller, and the run is on its record.
+    assert cli.main(["10", "5", "3", "4", "--swap", "--swap-effort", "0.0002", "--no-report",
+                     "--results", results]) == 0
+    saved = cli.saved_wheel_path(results, (10, 5, 4, 3))
+    assert saved.endswith("10,05,03,04=7.txt") and "swap search, effort 0.0002, seed 2" in open(saved).read()
+    # --auto with a wheel saved: --optimise and --swap on that wheel.
+    capsys.readouterr()
+    assert cli.main(["10", "5", "3", "4", "--auto", "--optimise-seconds", "0.2", "--optimise-attempts", "1",
+                     "--swap-effort", "0.0001", "--no-report", "--results", results]) == 0
+    out = capsys.readouterr().out
+    assert "Auto: a wheel is already saved" in out and "by swapping lines" in out
+    # --auto with nothing saved: a symmetric build first.
+    assert cli.main(["9", "4", "2", "3", "--auto", "--symmetric-seconds", "0.5", "--optimise-seconds", "0.2",
+                     "--optimise-attempts", "1", "--swap-effort", "0.0001", "--no-report",
+                     "--results", results]) == 0
+    assert "Auto: nothing is saved" in capsys.readouterr().out
+    assert cli.saved_wheel_path(results, (9, 4, 3, 2)) is not None
+
+
+def test_a_layout_with_too_many_coverings_to_count_is_passed_over_at_once(monkeypatch):
+    # 30/10/2/20: a line covers 30 million combinations, and no layout leaves
+    # few enough orbits of lines; nothing may be tabulated to find that out.
+    def tabulated(*arguments, **named):
+        raise AssertionError("orbits were worked out")
+
+    monkeypatch.setattr(symmetric_module, "subset_orbits", tabulated)
+    for layout in layouts(30):
+        with pytest.raises(EngineError, match="too large"):
+            OrbitSearch((30, 10, 2, 20), layout.generators, False)
+    # With the limit lower than its orbits, a small wheel is passed over too.
+    monkeypatch.undo()
+    monkeypatch.setattr(symmetric_module, "RELATION_WORK_LIMIT", 100)
+    with pytest.raises(EngineError, match="too large"):
+        OrbitSearch((12, 6, 4, 6), next(layouts(12)).generators, True)
+    with pytest.raises(EngineError, match="too large"):
+        OrbitSearch((12, 6, 4, 6), (), True)
+
+
+def test_separate_lines_are_given_only_where_they_are_the_smallest_wheel():
+    # 30/10/2/20: ten numbers at most are on neither line, so ten are on the two.
+    assert engine_module.separate_lines(30, 10, 2, 20) == [tuple(range(10)), tuple(range(10, 20))]
+    assert engine_module.separate_lines(10, 8, 2, 8) == [tuple(range(8))]
+    # 10/5/3/4 needs seven lines, and only two can have no number in common.
+    assert engine_module.separate_lines(10, 5, 3, 4) is None
+    # Whatever is given is a complete wheel of the fewest lines there can be.
+    given = 0
+    for v, k, t, m in itertools.product(range(4, 13), range(2, 7), range(2, 5), range(2, 9)):
+        try:
+            engine_module.validate_parameters(v, k, t, m)
+        except EngineError:
+            continue
+        lines = engine_module.separate_lines(v, k, t, m)
+        if lines is not None:
+            given += 1
+            assert len(lines) == engine_module.minimum_lines(v, k, t, m)
+            assert count_uncovered(v, k, t, m, lines) == 0
+    assert given > 20
+
+
+def test_a_new_build_is_separate_lines_where_no_wheel_can_be_smaller(tmp_path, capsys):
+    results = str(tmp_path)
+    assert cli.main(["12", "4", "2", "8", "--auto", "--results", results]) == 0
+    printed = capsys.readouterr().out
+    assert "2 lines with no number in common" in printed and "Auto:" in printed
+    path = cli.saved_wheel_path(results, (12, 4, 8, 2))
+    assert path.endswith("=2.txt")
+    assert cli.load_saved_wheel(path, 12, 4)[0] == [(0, 1, 2, 3), (4, 5, 6, 7)]
