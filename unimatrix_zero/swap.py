@@ -33,7 +33,7 @@ import numpy as np
 
 from . import kernel
 from .cover import Ticket
-from .engine import CoverageEngine, EngineError, MAX_HITS, MAX_POOL, minimum_lines
+from .engine import CoverageEngine, EngineError, MAX_HITS, MAX_POOL, PHYSICAL_MEMORY, minimum_lines
 
 # Each search works at the base heat times one of these.  The base heat is
 # the mean, over the lines of the wheel it starts from, of the combinations
@@ -53,7 +53,7 @@ CHUNK_MOVES = 500
 # Most uncovered combinations listed at a time, and the memory all the
 # searches running at once may take for their counts.
 OPEN_LIST_ROWS = 4_000_000
-MEMORY_BYTES = 6_000_000_000
+MEMORY_BYTES = max(6_000_000_000, PHYSICAL_MEMORY // 2)
 
 # Numbers are kept as bits of two words (the first LOW_NUMBERS of them in
 # the first), and a combination's rank is summed from a table for each

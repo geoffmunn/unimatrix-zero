@@ -61,13 +61,54 @@ SCAN_ROWS = 1_000_000
 # total and taken from each scoring task.
 LEADER_ROWS = 4_096
 LEADERS_PER_TASK = 256
+
+
+def physical_memory() -> int:
+    """Bytes of memory the machine has (no more than a container it runs in
+    is allowed), or 0 where that cannot be found out."""
+    found = 0
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class Status(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+                    (name, ctypes.c_ulonglong)
+                    for name in ("physical", "free", "page", "page_free", "virtual", "virtual_free", "extended")
+                ]
+
+            status = Status()
+            status.length = ctypes.sizeof(Status)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                found = int(status.physical)
+        else:
+            found = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, OSError, ValueError):
+        return 0
+    for name in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            with open(name) as file:
+                found = min(found, int(file.read()))
+        except (OSError, ValueError):
+            pass                                 # no limit set, or not a container
+    return max(0, found)
+
+
+# The machine's memory is shared out: so much of it for the engine's tables
+# and so much for the remembered scores, which leaves a quarter for the
+# system and for what a search works with.  Never less than the limits the
+# program had when they were fixed, whatever the machine.
+PHYSICAL_MEMORY = physical_memory()
+TABLE_SHARE = 0.45
+SCORE_SHARE = 0.30
+
 # Upper limit for the engine's tables; beyond this generation is refused,
 # mirroring the original's "cannot allocate the required memory" failure.
-MEMORY_LIMIT_BYTES = 1_500_000_000
+MEMORY_LIMIT_BYTES = max(1_500_000_000, int(PHYSICAL_MEMORY * TABLE_SHARE))
 
 # The fast full search keeps a score for every candidate ticket in memory;
 # above this size the search streams through the candidates instead.
-CANDIDATE_LIMIT_BYTES = 3_000_000_000
+CANDIDATE_LIMIT_BYTES = max(3_000_000_000, int(PHYSICAL_MEMORY * SCORE_SHARE))
 
 # An incremental score update costs about this many times more per array
 # element than scoring from scratch (it has to sort and rank each ticket,
@@ -76,7 +117,7 @@ UPDATE_COST_FACTOR = 12 * min(SCORE_THREADS, 4)
 # Whole-array passes a search makes over the scores besides any scoring.
 SEARCH_PASSES = 8
 
-ALLOCATION_ERROR = "This wheel is too large: it needs more memory than Unimatrix Zero allows."
+ALLOCATION_ERROR = "This wheel is too large: it needs more memory than this machine can give it."
 
 CancelCheck = Callable[[], bool]
 
@@ -282,7 +323,12 @@ class CoverageEngine:
         validate_parameters(v, k, t, m)
         self.v, self.k, self.t, self.m = v, k, t, m
         self.total = comb(v, m)
-        table_sizes = {s: comb(v, s) for s in range(t, m)} if track_tables else {}
+        # A table is kept for every subset size a ticket is scored by (see
+        # gains): none is larger than the ticket, so none is kept above k.
+        self._top_table = min(k, m - 1)
+        table_sizes = (
+            {s: comb(v, s) for s in range(t, self._top_table + 1)} if track_tables else {}
+        )
         needed = 3 * self.total + 4 * sum(table_sizes.values())
         if needed > MEMORY_LIMIT_BYTES or self.total >= 2**31:
             raise EngineError(ALLOCATION_ERROR)
@@ -422,13 +468,13 @@ class CoverageEngine:
         if USE_KERNEL:
             binom, widths, offsets, _, *stores = self._kernel_tables()
             kernel.adjust_tables(
-                np.ascontiguousarray(rows, dtype=np.int64), delta, self.t, self.m - 1,
+                np.ascontiguousarray(rows, dtype=np.int64), delta, self.t, self._top_table,
                 binom, widths, offsets, *stores,
             )
             return
-        step = self._pattern_step(self.m, self.t, self.m - 1)
+        step = self._pattern_step(self.m, self.t, self._top_table)
         for start in range(0, rows.shape[0], step):
-            for size, ranks in self._pattern_ranks(rows[start:start + step], self.t, self.m - 1):
+            for size, ranks in self._pattern_ranks(rows[start:start + step], self.t, self._top_table):
                 table = self._tables[size]
                 if ranks.size * 4 >= table.size:
                     counts = np.bincount(ranks.ravel(), minlength=table.size)

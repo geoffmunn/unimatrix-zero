@@ -627,16 +627,19 @@ seconds longer while numba compiles; the result is cached. If numba is not
 installed the program still works, with the slower numpy scoring, and gives
 the same wheels.
 - Very large wheels: the remembered scores need two bytes per candidate line
-(four when one line can cover more than 32,767 combinations), and up to 3 GB is
-used for them. 40/10/5/6 has 848 million candidate lines and needs about 1.7 GB.
-Beyond 3 GB the search scores every candidate each round instead, which is far
-slower. The scores are kept in blocks with the highest score of each block
+(four when one line can cover more than 32,767 combinations), and up to 30% of
+the machine's memory is used for them (3 GB on a machine with less than 10 GB).
+40/10/5/6 has 848 million candidate lines and needs about 1.7 GB. Beyond that
+the search scores every candidate each round instead, which is far slower. The scores are kept in blocks with the highest score of each block
 noted, so a round only reads the blocks that could hold the next line. A wheel
 this size still needs that memory to be really free: if the machine starts
 swapping, the build slows to a crawl.
 - The engine keeps one entry per picked combination, so generation is refused when
-that would need more than about 1.5 GB (for example Range 99 with Picked 6). Test
-still works there, by streaming through the combinations.
+that would need more than 45% of the machine's memory (1.5 GB on a machine with
+less than 3.3 GB), or when there are 2,147,483,648 picked combinations or more,
+whatever the memory (Range 99 with Picked 6 has 1.1 billion and needs 3.4 GB;
+Range 40 with Picked 20 has 138 billion and is refused). Test still works
+there, by streaming through the combinations.
 - Random search and the optimizer use numpy's random generator, so their results
 differ run to run, as they do in the original.
 - Lines are edited through a dialog (double-click, Enter or Insert) rather than

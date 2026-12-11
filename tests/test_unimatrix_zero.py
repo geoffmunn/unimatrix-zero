@@ -300,9 +300,23 @@ def test_optimizer_refuses_fully_locked_cover():
         optimize(engine, [(0, 1, 2, 3)], [True], collect([]), lambda: False, np.random.default_rng())
 
 
-def test_oversized_parameters_are_refused():
+def test_oversized_parameters_are_refused(monkeypatch):
+    # More than the machine's share of memory for the tables (the least it can be).
+    monkeypatch.setattr(engine_module, "MEMORY_LIMIT_BYTES", 1_500_000_000)
     with pytest.raises(EngineError):
         CoverageEngine(99, 6, 3, 6)
+    # Too many combinations to number, whatever the memory.
+    monkeypatch.setattr(engine_module, "MEMORY_LIMIT_BYTES", 10**18)
+    with pytest.raises(EngineError):
+        CoverageEngine(40, 10, 5, 20)
+
+
+def test_the_memory_limits_follow_the_machine_and_never_go_below_what_they_were():
+    memory = engine_module.physical_memory()
+    assert memory == engine_module.PHYSICAL_MEMORY and memory > 2**28
+    assert engine_module.MEMORY_LIMIT_BYTES == max(1_500_000_000, int(memory * 0.45))
+    assert engine_module.CANDIDATE_LIMIT_BYTES == max(3_000_000_000, int(memory * 0.30))
+    assert swap_module.MEMORY_BYTES == max(6_000_000_000, memory // 2)
 
 
 def test_measure_cover_whole_and_selected():
