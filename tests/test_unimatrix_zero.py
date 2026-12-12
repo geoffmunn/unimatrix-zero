@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 import unimatrix_zero
+import unimatrix_zero.compose as compose_module
 import unimatrix_zero.engine as engine_module
 import unimatrix_zero.report as report_module
 import unimatrix_zero.symmetric as symmetric_module
@@ -1741,3 +1742,85 @@ def test_a_new_build_is_separate_lines_where_no_wheel_can_be_smaller(tmp_path, c
     path = cli.saved_wheel_path(results, (12, 4, 8, 2))
     assert path.endswith("=2.txt")
     assert cli.load_saved_wheel(path, 12, 4)[0] == [(0, 1, 2, 3), (4, 5, 6, 7)]
+
+
+# --- wheels made from smaller wheels (compose) ---------------------------------
+
+
+def _every_draw_is_covered(lines, number_range, picked, guarantee):
+    held = [set(int(number) for number in line) for line in lines]
+    return all(
+        any(len(line.intersection(draw)) >= guarantee for line in held)
+        for draw in itertools.combinations(range(number_range), picked)
+    )
+
+
+@pytest.mark.parametrize("wheel", [(12, 5, 6, 4), (14, 6, 7, 5), (16, 5, 8, 4), (15, 5, 7, 3)])
+def test_wheels_made_from_smaller_wheels_are_complete(wheel):
+    # Every wheel in the plan, not only the one asked for, is checked draw by draw.
+    plan = compose_module.Plan(wheel)
+    number_range, line_length, picked, guarantee = wheel
+    checked = 0
+    for s in range(2, number_range + 1):
+        for a in range(1, min(line_length, s) + 1):
+            for j in range(1, min(a, picked, guarantee) + 1):
+                if picked > s or comb(s, picked) > 20000 or plan.sizes[s][a, picked, j] > 500:
+                    continue
+                lines = plan.lines((s, a, picked, j))
+                assert lines.shape == (plan.lines_of((s, a, picked, j)), a)
+                assert lines.max() < s and (np.diff(lines.astype(int), axis=1) > 0).all()
+                assert _every_draw_is_covered(lines, s, picked, j)
+                checked += 1
+    assert checked > 20
+
+
+def test_a_saved_wheel_is_used_where_it_is_smaller(tmp_path):
+    results = str(tmp_path)
+    without = compose_module.Plan((16, 5, 8, 4)).lines_of()
+    # 8/5/3/4 from the engine: smaller than the same wheel made from pairs.
+    assert cli.main(["8", "5", "3", "4", "--results", results, "--no-report"]) == 0
+    saved = compose_module.saved_wheels(results)
+    assert list(saved) == [(8, 5, 4, 3)]
+    plan = compose_module.Plan((16, 5, 8, 4), saved)
+    assert plan.lines_of((8, 5, 4, 3)) == saved[(8, 5, 4, 3)][0]
+    assert plan.made_from((8, 5, 4, 3)) == ("saved", saved[(8, 5, 4, 3)][1])
+    assert plan.lines_of() <= without
+    assert _every_draw_is_covered(plan.lines((16, 5, 8, 4)), 16, 8, 4)
+
+
+def test_one_more_number_is_the_lowest_not_held():
+    lines = np.array([[0, 1, 2], [0, 2, 5], [1, 2, 3]], dtype=np.uint8)
+    assert compose_module._with_one_more(lines).tolist() == [[0, 1, 2, 3], [0, 1, 2, 5], [0, 1, 2, 3]]
+
+
+def test_compose_saves_a_wheel_the_program_reads(tmp_path, capsys):
+    results = str(tmp_path)
+    assert compose_module.main(["20", "6", "4", "8", "--plan", "--results", results]) == 0
+    assert os.listdir(results) == [] and "from smaller wheels" in capsys.readouterr().out
+    assert compose_module.main(["20", "6", "4", "8", "--results", results]) == 0
+    path = cli.saved_wheel_path(results, (20, 6, 8, 4))
+    tickets = cli.load_saved_wheel(path, 20, 6)[0]
+    assert path.endswith(f"={len(tickets)}.txt")
+    assert cli.cover_after_each_line((20, 6, 4, 8), tickets)[-1] == 100.0
+    with open(path) as file:
+        assert "Made from smaller wheels" in file.read()
+
+
+def test_a_wheel_far_too_large_to_search_is_planned():
+    # 3.4e13 draws; planned without looking at one of them.
+    plan = compose_module.Plan((60, 6, 12, 5))
+    assert compose_module.lowest_lines((60, 6, 12, 5)) <= plan.lines_of() < comb(60, 6)
+    assert plan.describe()[0].startswith("Numbers 1 to")
+
+
+def test_the_plan_can_guess_at_wheels_not_yet_built(tmp_path, capsys):
+    plain = compose_module.Plan((30, 6, 10, 5))
+    hoped = compose_module.Plan((30, 6, 10, 5), guess=True)
+    assert hoped.guessed and hoped.lines_of() < plain.lines_of()
+    used = hoped.worth_building()
+    assert used and all(hoped.made_from(part)[0] == "to build" for _, part, _ in used)
+    # A guessed wheel has no lines to give.
+    with pytest.raises(compose_module.ComposeError):
+        hoped.lines((30, 6, 10, 5))
+    assert compose_module.main(["30", "6", "5", "10", "--plan", "--results", str(tmp_path)]) == 0
+    assert "(a guess)" in capsys.readouterr().out and os.listdir(str(tmp_path)) == []

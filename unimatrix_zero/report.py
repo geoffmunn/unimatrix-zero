@@ -35,7 +35,8 @@ def shown_percent(percent: float) -> float:
     return round(percent, 2)
 
 
-_ROW = re.compile(r"\d+ \([\d.]+%\): ([\d ]+)$")
+# The cover after the line is left out of wheels made from smaller wheels (see compose).
+_ROW = re.compile(r"\d+(?: \([\d.]+%\))?: ([\d ]+)$")
 
 
 @dataclass

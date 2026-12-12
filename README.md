@@ -561,6 +561,57 @@ row, two digits a number (`01 02 03 ...`). The name is the same with `.export.tx
 in place of `.txt`, the results file is not changed, and several files can be
 given at once.
 
+### Wheels too large to search
+
+Every build above keeps track of every draw, and that stops being possible a
+little past two thousand million draws (80/10/9/20 has 3.5 million million
+million). For those wheels there is a separate command that never looks at a
+draw:
+
+```
+python -m unimatrix_zero.compose 80 10 9 20 --plan
+python -m unimatrix_zero.compose 80 10 9 20
+```
+
+It makes the wheel out of smaller wheels. The numbers are split into two
+groups; a draw puts some of its numbers in the first group and the rest in the
+second. For each way that can fall, a wheel on the first group is paired with a
+wheel on the second, and every line of the one is joined to every line of the
+other. If the first wheel is sure of 4 numbers whenever 10 or more of the draw
+are in its group, and the second of 5 whenever 10 or more are in its group,
+the joined lines are sure of 9 for every draw that falls 10 and 10. A few such
+pairs, one for each stretch of how the draw can fall, make a complete wheel,
+and it is complete by that argument: nothing has to be checked draw by draw.
+
+The smaller wheels are made the same way, down to wheels of one line, lines
+with no number in common, and **the wheels saved in the results directory**
+(and its `reference` directory). Those are what decide the size: the wheel is a
+sum of products of its parts, so every line saved in a part is saved many times
+over in the whole.
+
+- `--plan` writes nothing. It says how many lines the wheel would have, the
+  pairs it would be made from, and which smaller wheels are worth building and
+  saving first, as commands to run, with the share of the final lines that pass
+  through each. Build those (on any machine: copy the results files across),
+  and plan again; the list changes as the parts improve.
+  It then asks what the wheel would come to if every part that can be built
+  directly were built, taking each at four times the fewest lines it could
+  have. That figure is a guess, not a promise, but the list under it shows
+  where building time is best spent: wheels that are not in the plan yet and
+  would change it most.
+- Without `--plan` the wheel is written to the results directory under the
+  usual name. The rows carry no cover after each line, since that cannot be
+  counted for a wheel this size, and the pairs the wheel was made from are
+  listed at the foot. The file is read by the rest of the program like any
+  other.
+- `--results DIRECTORY` reads the smaller wheels from, and saves to, another
+  directory.
+
+A wheel made this way is far larger than the counting floor (the plan for
+80/10/9/20 from the wheels saved at the time of writing is 22 million lines
+against a floor of 160,440), and will not be the smallest there is. It is a
+wheel that is known to be complete, for numbers where no search can run.
+
 ## The model
 
 A wheel is described as range / line length / guarantee / picked:

@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import sys
 import threading
 import time
 from typing import Optional, Sequence
@@ -521,6 +522,11 @@ def _counted_lines(count: int) -> str:
 
 def main(arguments: Optional[Sequence[str]] = None) -> int:
     options = _parse(arguments)
+    # Every line is written as it is printed, to a log file as to a terminal
+    # (nohup ... > output.log), so a long build can be followed.
+    line_buffered = getattr(sys.stdout, "reconfigure", None)
+    if line_buffered is not None:
+        line_buffered(line_buffering=True)
     wheel = (options.range, options.line_length, options.picked, options.guarantee)
     # The smallest wheel saved for these numbers, if any (see saved_wheel_path).
     path = saved_wheel_path(options.results, wheel)
@@ -537,6 +543,11 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
             start = "a reference wheel is there: --reference"
         elif saved:
             start = "a wheel is already saved: it is made smaller"
+        elif not options.restart and any(
+            os.path.isfile(name)
+            for name in (checkpoint_path(options.results, wheel), earlier_checkpoint_path(options.results, wheel))
+        ):
+            start = "an unfinished build is saved: it is continued"
         else:
             options.symmetric = True
             start = "nothing is saved: a new build with --symmetric"
@@ -702,6 +713,9 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                     tickets[:] = full
                 progress.save()
         if proven is None and (continued or not saved):
+            if tickets:
+                # Nothing more is printed until this is done: minutes, for a large wheel.
+                print(f"Working out what the {len(tickets)} lines cover", flush=True)
             generate(
                 parameters, tickets, [False] * len(tickets), GenerateOptions(),
                 progress.emit, lambda: False,

@@ -661,6 +661,8 @@ class OrbitSearch:
         # Too much to tabulate (see RELATION_WORK_LIMIT)?  A symmetry of g
         # arrangements leaves at least a g-th of the lines as orbits, so this
         # is known before any orbit is worked out, and again once they are.
+        if comb(pool, hits) > SUBSET_LIMIT:
+            raise EngineError(TOO_LARGE)         # before the lines are tabulated for nothing
         orbits_allowed = RELATION_WORK_LIMIT // _covered_by_a_line(parameters)
         if orbits_allowed < comb(pool, pick) <= SUBSET_LIMIT:
             arrangements = -(-comb(pool, pick) // (orbits_allowed + 1))
