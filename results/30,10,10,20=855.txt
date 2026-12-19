@@ -1,5 +1,5 @@
 Unimatrix Zero
-Version: 1.0.0
+Version: 1.1.0
 
 Range: 30
 Line length: 10
@@ -864,14 +864,21 @@ Cover: 10
 855: 20 21 23 24 25 26 27 28 29 30
 *****
 Total number of lines: 855
-Time taken: 3.53 seconds
+Time taken: 7.19 seconds
 Made from smaller wheels (range/line length/guarantee/picked):
   Numbers 1 to 6 are the first group, 7 to 30 the second.
   Draws with 6 in the first group: 6/6/6/6 (1) joined to 24/4/4/14 (33) = 33 lines
   Draws with 5 in the first group: 6/4/4/5 (3) joined to 24/6/6/15 (82) = 246 lines
   Draws with 0 to 4 in the first group: 24/10/10/16 (576) = 576 lines
+Commands (the version each ran under in brackets):
+  1: [1.0.0] python -m unimatrix_zero 7 4 4 5 --weighted
+  2: [1.0.0] python -m unimatrix_zero 8 4 4 5 --symmetric --symmetric-seconds 10 --weighted
+  3: [1.0.0] python -m unimatrix_zero 9 4 4 6 --weighted
+  4: [1.0.0] python -m unimatrix_zero 12 6 6 8 --weighted
+  5: [1.0.0] python -m unimatrix_zero 24 10 10 16 --coded --coded-tries 16 --seed 1 --weighted
+  6: [1.1.0] python -m unimatrix_zero.compose 30 10 10 20 --no-reference --report
 *****
-Coverage report (version: 1.0.0)
+Coverage report (version: 1.1.0)
 
 Guarantee MET: at least 10 right on one line when 20 numbers are picked from 1 to 30, for all 30045015 combinations.
 

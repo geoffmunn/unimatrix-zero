@@ -1,4 +1,4 @@
-# Unimatrix Zero 1.0.0
+# Unimatrix Zero 1.1.0
 
 A Python/Tk tool for building and testing lottery wheels (covering designs). 
 
@@ -215,6 +215,23 @@ Optimisation runs:
   1: 1041 to 1010 lines in 11 minutes, 58 seconds (30 seconds per attempt, stop after 10 failed attempts)
   2: 1010 to 1010 lines in 10 minutes, 2 seconds (60 seconds per attempt, stop after 10 failed attempts)
 ```
+
+Below that the file records the commands that made the wheel, each exactly as
+it was typed and with the version it ran under, in the order they ran - so the
+wheel can be built again from the file alone:
+
+```
+Commands (the version each ran under in brackets):
+  1: [1.0.0] python -m unimatrix_zero 24 10 10 16 --coded --coded-tries 16 --seed 1 --weighted
+  2: [1.1.0] python -m unimatrix_zero 24 10 10 16 --report
+```
+
+A later run on the saved wheel (`--optimise`, `--weighted`, `--swap`,
+`--report`) adds its command to the list. `--results` is left out of the
+record: it says where on one machine, not how. A wheel made by `compose` lists
+the commands recorded in the saved wheels it draws on, then its own, which
+together are the whole recipe; a saved wheel with no record (one built before
+this was added, or a file of bare lines) is named in the list instead.
 
  The annealing runs in compiled loops when numba is installed.
 

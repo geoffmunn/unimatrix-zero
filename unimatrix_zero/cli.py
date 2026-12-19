@@ -39,7 +39,10 @@ from .lonely import LONELY_POWER, lonely_build
 from .symmetric import (
     SEED, STAGE_SECONDS, has_complement, polish_wheel, rebuild_wheel, symmetric_build, symmetric_core,
 )
-from .report import REPORT_MARKER, attach_report, build_report, format_report, read_result, shown_percent
+from .report import (
+    COMMANDS_HEADING, REPORT_MARKER, attach_report, build_report, command_line, commands_section,
+    format_report, read_result, saved_commands, shown_percent,
+)
 
 RESULTS_DIRECTORY = "results"
 # Seconds between progress messages while a wheel is being built, and
@@ -126,11 +129,13 @@ def format_result(
     tickets: Sequence[Ticket],
     seconds: float,
     runs: Sequence[str] = (),
+    commands: Sequence[str] = (),
 ) -> str:
     """The text of a results file for the given wheel.
 
     `runs` describes each optimise run the wheel has had (see describe_run);
-    they are listed below the time taken.
+    they are listed below the time taken.  `commands` are the commands that
+    made the wheel, as typed (see report.command_line), listed below the runs.
     """
     percentages = cover_after_each_line((number_range, line_length, guarantee, picked), tickets)
     rows = [
@@ -152,6 +157,7 @@ def format_result(
     if runs:
         footer.append(RUNS_HEADING)
         footer.extend(f"  {number}: {run}" for number, run in enumerate(runs, start=1))
+    footer.extend(commands_section(commands))
     return "\n".join(header + rows + footer)
 
 
@@ -203,7 +209,7 @@ def load_saved_wheel(
     ):
         raise CoverError(f"it does not hold a wheel of {line_length}-number lines from 1 to {number_range}")
     taken = re.search(r"^Time taken: (.*)$", wheel_text, re.MULTILINE)
-    runs = _RUN_ROW.findall(wheel_text.partition(RUNS_HEADING)[2])
+    runs = _RUN_ROW.findall(wheel_text.partition(RUNS_HEADING)[2].partition(COMMANDS_HEADING)[0])
     report = text[len(wheel_text):] if REPORT_MARKER in text else ""
     return tickets, parse_duration(taken.group(1)) if taken else 0.0, runs, report
 
@@ -543,8 +549,12 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
     return options
 
 
-def _report_saved_wheel(path: Optional[str], directory: str, wheel: tuple[int, int, int, int]) -> int:
-    """Add a coverage report to the results file at path; returns the exit code."""
+def _report_saved_wheel(
+    path: Optional[str], directory: str, wheel: tuple[int, int, int, int], command: str = "",
+) -> int:
+    """Add a coverage report to the results file at path; returns the exit
+    code.  The command, if one is given, is added to the file's record of
+    commands."""
     if path is None:
         print(f"No wheel for these numbers is saved in {directory}; build the wheel first.")
         return 1
@@ -558,6 +568,14 @@ def _report_saved_wheel(path: Optional[str], directory: str, wheel: tuple[int, i
         print(f"{path} does not hold a wheel of {line_length}-number lines from 1 to {number_range}.")
         return 1
     report = build_report(*wheel, tickets)
+    if command and read_result(text)[1]:
+        # The record of commands is the end of the text; this one joins it.
+        # (A file of bare lines of numbers is left as bare lines.)
+        recorded = saved_commands(text)
+        text = text.partition("\n" + COMMANDS_HEADING)[0].rstrip("\n")
+        if recorded[-1:] != [command]:
+            recorded.append(command)
+        text = "\n".join([text, *commands_section(recorded)])
     with open(path, "w") as file:
         file.write(attach_report(text, report))
     print(format_report(report))
@@ -585,8 +603,10 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     wheel = (options.range, options.line_length, options.picked, options.guarantee)
     # The smallest wheel saved for these numbers, if any (see saved_wheel_path).
     path = saved_wheel_path(options.results, wheel)
+    # The command as typed, for the record in the results file.
+    command = command_line("python -m unimatrix_zero", sys.argv[1:] if arguments is None else arguments)
     if options.report:
-        return _report_saved_wheel(path, options.results, wheel)
+        return _report_saved_wheel(path, options.results, wheel, command)
     saved = path is not None and not options.overwrite
     if options.auto:
         # --auto: the steps follow from what is saved (see the help text).
@@ -647,6 +667,8 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     earlier_partial = earlier_checkpoint_path(options.results, wheel)
     lines_saved = 0
     runs: list[str] = []
+    # The commands that made the saved wheel, then this one.
+    commands: list[str] = []
     saved_report = ""
     if saved:
         try:
@@ -657,6 +679,8 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
             print(f"Cannot make {path} smaller: {error}. Use --overwrite to build it again.")
             return 1
         lines_saved = len(tickets)
+        with open(path) as file:
+            commands = saved_commands(file.read())
         print(f"Starting from the {lines_saved} lines saved in {path}")
     # An unfinished build, or a smaller wheel from an optimise run that was cut short.
     unfinished = next((name for name in (partial, earlier_partial) if os.path.isfile(name)), None)
@@ -905,7 +929,7 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         # The saved wheel stays, with this run added to its record.
         tickets = load_saved_wheel(path, options.range, options.line_length)[0]
         with open(path, "w") as file:
-            file.write(format_result(*wheel, tickets, seconds, runs) + saved_report)
+            file.write(format_result(*wheel, tickets, seconds, runs, [*commands, command]) + saved_report)
         _remove(partial, earlier_partial)
         print(f"No smaller wheel found; the run is noted in {path}.")
         return 0
@@ -921,7 +945,7 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         )
         tickets = list(reference)
 
-    text = format_result(*wheel, tickets, seconds, runs)
+    text = format_result(*wheel, tickets, seconds, runs, [*commands, command])
     if not options.no_report:
         report = build_report(*wheel, tickets)
         text = attach_report(text, report)

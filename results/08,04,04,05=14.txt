@@ -26,6 +26,8 @@ Total number of lines: 14
 Time taken: 4 minutes, 47 seconds
 Optimisation runs:
   1: 14 to 14 lines in 0.01 seconds (weighted searches, effort 1, seed 2)
+Commands (the version each ran under in brackets):
+  1: [1.0.0] python -m unimatrix_zero 8 4 4 5 --symmetric --symmetric-seconds 10 --weighted
 *****
 Coverage report (version: 1.0.0)
 

@@ -40,6 +40,7 @@ import numpy as np
 
 from . import __version__
 from .engine import EngineError, validate_parameters
+from .report import command_line, commands_section, saved_commands
 
 RESULTS_DIRECTORY = "results"
 REFERENCE_DIRECTORY = "reference"
@@ -352,6 +353,26 @@ class Plan:
                          for wheel, used in share.items()), key=lambda row: (-row[0], row[1]))
         return [row for row in ranked if row[2] > lowest_lines(row[1])][:limit]
 
+    def saved_used(self, wheel: Optional[Wheel] = None) -> list[str]:
+        """The files of the saved wheels the plan draws on, in the order met."""
+        paths: list[str] = []
+
+        def follow(part: Wheel) -> None:
+            kind, how = self.made_from(part)
+            if kind == "saved":
+                if how not in paths:
+                    paths.append(how)
+            elif kind == "easier":
+                follow(how)
+            elif kind == "pairs":
+                for _, _, left, right in how[1]:
+                    for side in (left, right):
+                        if side[1]:
+                            follow(side)
+
+        follow(wheel or self.wheel)
+        return paths
+
     def describe(self, wheel: Optional[Wheel] = None) -> list[str]:
         """The pairs the wheel is made from, in words, one to a row."""
         wheel = wheel or self.wheel
@@ -401,9 +422,28 @@ def result_file_name(wheel: Wheel, lines: int) -> str:
     return f"{number_range:02d},{line_length:02d},{guarantee:02d},{picked:02d}={lines}.txt"
 
 
+def commands_behind(plan: Plan, command: str) -> list[str]:
+    """The commands that make the planned wheel from nothing: those recorded
+    in the saved wheels it draws on, each once, then the command itself.  A
+    saved wheel with no record gets a row that says so."""
+    commands: list[str] = []
+    for path in plan.saved_used():
+        try:
+            with open(path) as file:
+                recorded = saved_commands(file.read())
+        except OSError:
+            recorded = []
+        if not recorded:
+            recorded = [f"[?] no command is recorded in {os.path.basename(path)}"]
+        commands.extend(row for row in recorded if row not in commands)
+    return [*commands, command] if command else commands
+
+
 def write_wheel(plan: Plan, path: str, seconds: Callable[[], float],
-                note: Optional[Callable[[str], None]] = None) -> int:
-    """Write the planned wheel as a results file; returns its lines."""
+                note: Optional[Callable[[str], None]] = None, command: str = "") -> int:
+    """Write the planned wheel as a results file; returns its lines.  With a
+    command (see report.command_line) the file records the commands behind
+    the wheel (see commands_behind)."""
     number_range, line_length, picked, guarantee = plan.wheel
     written = 0
     with open(path, "w") as file:
@@ -423,7 +463,8 @@ def write_wheel(plan: Plan, path: str, seconds: Callable[[], float],
             "*****", f"Total number of lines: {written}",
             f"Time taken: {seconds():.2f} seconds",
             "Made from smaller wheels (range/line length/guarantee/picked):",
-            *("  " + row for row in plan.describe()), "",
+            *("  " + row for row in plan.describe()),
+            *(commands_section(commands_behind(plan, command)) if command else []), "",
         ]))
     return written
 
@@ -459,6 +500,10 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     if line_buffered is not None:
         line_buffered(line_buffering=True)
     wheel = (options.range, options.line_length, options.picked, options.guarantee)
+    # The command as typed, for the record in the results file.
+    command = command_line(
+        "python -m unimatrix_zero.compose", sys.argv[1:] if arguments is None else arguments
+    )
     started = time.perf_counter()
     try:
         saved = saved_wheels(options.results, reference=not options.no_reference)
@@ -497,7 +542,8 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     os.makedirs(options.results, exist_ok=True)
     path = os.path.join(options.results, result_file_name(wheel, lines))
     try:
-        written = write_wheel(plan, path, lambda: time.perf_counter() - started, note=print)
+        written = write_wheel(plan, path, lambda: time.perf_counter() - started, note=print,
+                              command=command)
     except ComposeError as error:
         print(f"Cannot make this wheel: {error}")
         return 1

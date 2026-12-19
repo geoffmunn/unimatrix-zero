@@ -589,6 +589,8 @@ Time taken: 21 minutes, 14 seconds
 Optimisation runs:
   1: built in blocks of four from coded pairs, 16 tries from seed 1
   2: 585 to 576 lines in 2 minutes, 28 seconds (weighted searches, effort 1, seed 1)
+Commands (the version each ran under in brackets):
+  1: [1.0.0] python -m unimatrix_zero 24 10 10 16 --coded --coded-tries 16 --seed 1 --weighted
 *****
 Coverage report (version: 1.0.0)
 

@@ -78,6 +78,45 @@ if kernel.available:
         return covered, most, fewest, total, best
 
 
+# Heading of the record of commands in a results file, and its rows.
+COMMANDS_HEADING = "Commands (the version each ran under in brackets):"
+_COMMAND_ROW = re.compile(r"  \d+: (.+)$")
+
+
+def command_line(program: str, arguments: Sequence[str]) -> str:
+    """The command as it would be typed, for the record in a results file,
+    with the version it ran under in front.  The results directory is left
+    out: it says where on one machine, not how."""
+    kept = []
+    skip = False
+    for argument in arguments:
+        if skip:
+            skip = False
+        elif argument == "--results":
+            skip = True
+        elif not argument.startswith("--results="):
+            kept.append(f'"{argument}"' if " " in argument else argument)
+    return f"[{__version__}] " + " ".join([program, *kept])
+
+
+def saved_commands(text: str) -> list[str]:
+    """The commands a results file records, in order ([] if it records none)."""
+    commands = []
+    for row in text.partition("\n" + COMMANDS_HEADING + "\n")[2].splitlines():
+        found = _COMMAND_ROW.match(row)
+        if not found:
+            break
+        commands.append(found.group(1))
+    return commands
+
+
+def commands_section(commands: Sequence[str]) -> list[str]:
+    """The rows of the record of commands ([] for no commands)."""
+    if not commands:
+        return []
+    return [COMMANDS_HEADING, *(f"  {number}: {command}" for number, command in enumerate(commands, start=1))]
+
+
 def shown_percent(percent: float) -> float:
     """The percentage to two decimals, never rounded onto 100 or 0: anything
     short of complete shows as at most 99.99, anything above nothing as at

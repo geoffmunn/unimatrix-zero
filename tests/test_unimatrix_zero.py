@@ -517,7 +517,9 @@ def test_report_is_attached_once_and_says_whether_the_guarantee_holds(tmp_path, 
     assert cli.main(arguments + ["--report"]) == 0
     assert cli.main(arguments + ["--report"]) == 0                # refreshed, not repeated
     reported = path.read_text()
-    assert reported.startswith(plain + "\n*****\nCoverage report")
+    # The command joins the record of commands, once, and the report follows.
+    noted = f"\n  2: [{unimatrix_zero.__version__}] python -m unimatrix_zero 9 4 2 3 --report"
+    assert reported.startswith(plain + noted + "\n*****\nCoverage report")
     assert reported.count("Coverage report") == 1
     assert "Guarantee MET" in reported and "2 if 3 | 84 " in reported
 
@@ -735,7 +737,9 @@ def test_optimise_makes_a_saved_wheel_smaller_without_rebuilding(tmp_path, capsy
     if len(again) == len(tickets):
         assert again == tickets and text.partition("Coverage report")[2] == report_before
     assert cli.load_saved_wheel(str(path), 10, 6)[2] == [
-        row.split(": ", 1)[1] for row in text.splitlines() if re.match(r"  \d+: ", row)
+        row.split(": ", 1)[1]
+        for row in text.partition(report_module.COMMANDS_HEADING)[0].splitlines()
+        if re.match(r"  \d+: ", row)
     ]
 
 
@@ -2034,6 +2038,59 @@ def test_report_counts_the_same_with_and_without_the_compiled_loop(monkeypatch):
 
     monkeypatch.setattr(report_module, "kernel", NoKernel)
     assert report_module.build_report(*wheel, tickets) == compiled
+
+
+def test_results_file_records_the_commands_that_made_the_wheel(tmp_path, capsys):
+    results = str(tmp_path)
+    assert cli.main(["9", "4", "4", "6", "--results", results, "--no-report"]) == 0
+    path = cli.saved_wheel_path(results, (9, 4, 6, 4))
+    first = f"[{unimatrix_zero.__version__}] python -m unimatrix_zero 9 4 4 6 --no-report"
+    with open(path) as file:
+        assert report_module.saved_commands(file.read()) == [first]
+    # A later run on the saved wheel adds its command; the runs are still read apart.
+    assert cli.main(["9", "4", "4", "6", f"--results={results}", "--weighted", "--no-report"]) == 0
+    path = cli.saved_wheel_path(results, (9, 4, 6, 4))
+    second = f"[{unimatrix_zero.__version__}] python -m unimatrix_zero 9 4 4 6 --weighted --no-report"
+    with open(path) as file:
+        assert report_module.saved_commands(file.read()) == [first, second]
+    runs = cli.load_saved_wheel(path, 9, 4)[2]
+    assert runs and not any("python -m" in run for run in runs)
+    # --report joins the record once, and the report follows it.
+    for _ in range(2):
+        assert cli.main(["9", "4", "4", "6", "--results", results, "--report"]) == 0
+    third = f"[{unimatrix_zero.__version__}] python -m unimatrix_zero 9 4 4 6 --report"
+    with open(path) as file:
+        text = file.read()
+    assert report_module.saved_commands(text) == [first, second, third]
+    assert text.index(report_module.COMMANDS_HEADING) < text.index(report_module.REPORT_MARKER)
+    assert cli.load_saved_wheel(path, 9, 4)[2] == runs
+
+
+def test_compose_records_the_commands_of_the_wheels_it_draws_on(tmp_path, capsys):
+    results = str(tmp_path)
+    version = unimatrix_zero.__version__
+    # 9/5/3/4 is made from the saved 8/5/3/4 and wheels simple enough to write down.
+    assert cli.main(["8", "5", "3", "4", "--results", results, "--no-report"]) == 0
+    built = f"[{version}] python -m unimatrix_zero 8 5 3 4 --no-report"
+    composed = f"[{version}] python -m unimatrix_zero.compose 9 5 3 4"
+    saved = compose_module.saved_wheels(results)
+    part = saved[(8, 5, 4, 3)][1]
+    plan = compose_module.Plan((9, 5, 4, 3), saved)
+    assert plan.saved_used() == [part]
+    assert compose_module.commands_behind(plan, composed) == [built, composed]
+    assert compose_module.main(["9", "5", "3", "4", "--results", results]) == 0
+    with open(cli.saved_wheel_path(results, (9, 5, 4, 3))) as file:
+        text = file.read()
+    assert report_module.saved_commands(text) == [built, composed]
+    assert text.index("Made from smaller wheels") < text.index(report_module.COMMANDS_HEADING)
+    # A saved wheel with no record of its own is named instead.
+    with open(part) as file:
+        bare = file.read().partition(report_module.COMMANDS_HEADING)[0]
+    with open(part, "w") as file:
+        file.write(bare)
+    assert compose_module.commands_behind(plan, composed) == [
+        f"[?] no command is recorded in {os.path.basename(part)}", composed,
+    ]
 
 
 def test_a_wheel_far_too_large_to_search_is_planned():
