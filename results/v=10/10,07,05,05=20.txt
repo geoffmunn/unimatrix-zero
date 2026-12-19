@@ -1,0 +1,65 @@
+Unimatrix Zero
+Version: 1.0.0
+
+Range: 10
+Line length: 7
+Picked: 5
+Cover: 5
+
+*****
+1 (8.33%): 2 3 4 5 6 7 10
+2 (16.67%): 1 2 3 4 8 9 10
+3 (25.0%): 1 5 6 7 8 9 10
+4 (32.54%): 2 3 4 5 6 8 9
+5 (39.68%): 1 2 3 5 7 8 10
+6 (46.83%): 1 2 4 6 7 9 10
+7 (53.17%): 1 3 4 6 7 8 10
+8 (59.13%): 1 2 3 5 6 9 10
+9 (64.68%): 1 3 4 5 7 9 10
+10 (68.25%): 1 2 3 4 5 7 9
+11 (73.41%): 1 2 4 5 6 8 10
+12 (78.57%): 2 3 6 7 8 9 10
+13 (82.14%): 1 3 4 5 6 7 9
+14 (84.52%): 1 3 5 6 7 8 9
+15 (87.3%): 1 3 4 5 7 8 9
+16 (91.27%): 2 4 5 7 8 9 10
+17 (94.05%): 1 2 5 6 7 8 9
+18 (96.43%): 1 2 3 4 6 7 8
+19 (97.62%): 1 4 5 6 7 8 9
+20 (100.0%): 3 4 5 6 8 9 10
+*****
+Total number of lines: 20
+Time taken: 6 minutes, 1 second
+Optimisation runs:
+  1: 23 to 20 lines in 6 minutes, 0 seconds (30 seconds per attempt, stop after 10 failed attempts)
+*****
+Coverage report (version: 1.0.0)
+
+Guarantee MET: at least 5 right on one line when 5 numbers are picked from 1 to 10, for all 252 combinations.
+
+Hits   | Tested | Covered | Percent | Most hits | Fewest hits | Average hits |
+------------------------------------------------------------------------------
+2 if 2 | 45     | 45      | 100.00  | 12        | 8           | 9.33         |
+2 if 3 | 120    | 120     | 100.00  | 19        | 14          | 16.33        |
+3 if 3 | 120    | 120     | 100.00  | 9         | 5           | 5.83         |
+2 if 4 | 210    | 210     | 100.00  | 20        | 16          | 19.33        |
+3 if 4 | 210    | 210     | 100.00  | 16        | 11          | 13.33        |
+4 if 4 | 210    | 210     | 100.00  | 8         | 2           | 3.33         |
+2 if 5 | 252    | 252     | 100.00  | 20        | 20          | 20.00        |
+3 if 5 | 252    | 252     | 100.00  | 19        | 15          | 18.33        |
+4 if 5 | 252    | 252     | 100.00  | 13        | 7           | 10.00        |
+5 if 5 | 252    | 252     | 100.00  | 5         | 1           | 1.67         |
+------------------------------------------------------------------------------
+
+"A if B": lines with at least A numbers right when B numbers are picked.
+Tested: every combination of B numbers from the range.
+Covered: combinations that have at least one such line.
+Most / Fewest / Average hits: such lines for the best, worst and average combination.
+
+Best line for each combination of 5 picked numbers:
+  5 right: 252 (100.00%)
+
+Lines: 20 (0 repeated)
+No wheel for these numbers can have fewer than 16 lines (a floor from counting, not necessarily reachable).
+Lines each number is on (fewest 12, most 15):
+  1:15 2:12 3:14 4:14 5:15 6:14 7:15 8:14 9:15 10:12

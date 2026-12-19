@@ -1,0 +1,53 @@
+Unimatrix Zero
+Version: 1.0.0
+
+Range: 10
+Line length: 8
+Picked: 5
+Cover: 5
+
+*****
+1 (22.22%): 1 2 3 4 5 6 9 10
+2 (42.06%): 1 2 3 4 7 8 9 10
+3 (59.52%): 1 2 5 6 7 8 9 10
+4 (74.6%): 3 4 5 6 7 8 9 10
+5 (82.54%): 1 2 3 5 6 7 8 9
+6 (88.89%): 1 2 3 4 5 6 7 10
+7 (95.24%): 1 2 4 5 6 7 8 9
+8 (100.0%): 1 2 3 4 5 6 8 10
+*****
+Total number of lines: 8
+Time taken: 0.14 seconds
+Optimisation runs:
+  1: 9 to 8 lines in 0.01 seconds (30 seconds per attempt, stop after 10 failed attempts)
+*****
+Coverage report (version: 1.0.0)
+
+Guarantee MET: at least 5 right on one line when 5 numbers are picked from 1 to 10, for all 252 combinations.
+
+Hits   | Tested | Covered | Percent | Most hits | Fewest hits | Average hits |
+------------------------------------------------------------------------------
+2 if 2 | 45     | 45      | 100.00  | 7         | 4           | 4.98         |
+2 if 3 | 120    | 120     | 100.00  | 8         | 5           | 7.47         |
+3 if 3 | 120    | 120     | 100.00  | 6         | 3           | 3.73         |
+2 if 4 | 210    | 210     | 100.00  | 8         | 8           | 8.00         |
+3 if 4 | 210    | 210     | 100.00  | 8         | 5           | 6.93         |
+4 if 4 | 210    | 210     | 100.00  | 6         | 2           | 2.67         |
+2 if 5 | 252    | 252     | 100.00  | 8         | 8           | 8.00         |
+3 if 5 | 252    | 252     | 100.00  | 8         | 8           | 8.00         |
+4 if 5 | 252    | 252     | 100.00  | 7         | 4           | 6.22         |
+5 if 5 | 252    | 252     | 100.00  | 4         | 1           | 1.78         |
+------------------------------------------------------------------------------
+
+"A if B": lines with at least A numbers right when B numbers are picked.
+Tested: every combination of B numbers from the range.
+Covered: combinations that have at least one such line.
+Most / Fewest / Average hits: such lines for the best, worst and average combination.
+
+Best line for each combination of 5 picked numbers:
+  5 right: 252 (100.00%)
+
+Lines: 8 (0 repeated)
+No wheel for these numbers can have fewer than 8 lines: this one is as small as possible.
+Lines each number is on (fewest 6, most 7):
+  1:7 2:7 3:6 4:6 5:7 6:7 7:6 8:6 9:6 10:6

@@ -1,0 +1,47 @@
+Unimatrix Zero
+Version: 1.0.0
+
+Range: 10
+Line length: 5
+Picked: 4
+Cover: 3
+
+*****
+1 (26.19%): 1 2 3 4 5
+2 (52.38%): 1 6 7 8 9
+3 (70.0%): 2 3 6 7 10
+4 (87.62%): 4 5 8 9 10
+5 (91.9%): 2 3 4 5 6
+6 (96.19%): 2 3 7 8 9
+7 (99.05%): 1 2 3 4 10
+8 (100.0%): 1 2 3 5 10
+*****
+Total number of lines: 8
+Time taken: 11 minutes, 36 seconds
+*****
+Coverage report (version: 1.0.0)
+
+Guarantee MET: at least 3 right on one line when 4 numbers are picked from 1 to 10, for all 210 combinations.
+
+Hits   | Tested | Covered | Percent | Most hits | Fewest hits | Average hits |
+------------------------------------------------------------------------------
+2 if 2 | 45     | 43      | 95.56   | 6         | 0           | 1.78         |
+2 if 3 | 120    | 120     | 100.00  | 6         | 1           | 4.00         |
+3 if 3 | 120    | 61      | 50.83   | 3         | 0           | 0.67         |
+2 if 4 | 210    | 210     | 100.00  | 8         | 3           | 5.90         |
+3 if 4 | 210    | 210     | 100.00  | 5         | 1           | 2.10         |
+------------------------------------------------------------------------------
+
+"A if B": lines with at least A numbers right when B numbers are picked.
+Tested: every combination of B numbers from the range.
+Covered: combinations that have at least one such line.
+Most / Fewest / Average hits: such lines for the best, worst and average combination.
+
+Best line for each combination of 4 picked numbers:
+  3 right: 174 (82.86%)
+  4 right: 36 (17.14%)
+
+Lines: 8 (0 repeated)
+No wheel for these numbers can have fewer than 4 lines (a floor from counting, not necessarily reachable).
+Lines each number is on (fewest 3, most 6):
+  1:4 2:6 3:6 4:4 5:4 6:3 7:3 8:3 9:3 10:4

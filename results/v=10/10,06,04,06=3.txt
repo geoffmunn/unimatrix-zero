@@ -1,0 +1,50 @@
+Unimatrix Zero
+Version: 1.0.0
+
+Range: 10
+Line length: 6
+Picked: 6
+Cover: 4
+
+*****
+1 (54.76%): 1 2 4 6 8 9
+2 (83.81%): 1 3 5 6 7 8
+3 (100.0%): 2 3 4 5 7 9
+*****
+Total number of lines: 3
+Time taken: 15 minutes, 49 seconds
+*****
+Coverage report (version: 1.0.0)
+
+Guarantee MET: at least 4 right on one line when 6 numbers are picked from 1 to 10, for all 210 combinations.
+
+Hits   | Tested | Covered | Percent | Most hits | Fewest hits | Average hits |
+------------------------------------------------------------------------------
+2 if 2 | 45     | 36      | 80.00   | 2         | 0           | 1.00         |
+2 if 3 | 120    | 120     | 100.00  | 3         | 1           | 2.00         |
+3 if 3 | 120    | 57      | 47.50   | 2         | 0           | 0.50         |
+2 if 4 | 210    | 210     | 100.00  | 3         | 2           | 2.64         |
+3 if 4 | 210    | 183     | 87.14   | 2         | 0           | 1.36         |
+4 if 4 | 210    | 45      | 21.43   | 1         | 0           | 0.21         |
+2 if 5 | 252    | 252     | 100.00  | 3         | 2           | 2.93         |
+3 if 5 | 252    | 252     | 100.00  | 3         | 1           | 2.21         |
+4 if 5 | 252    | 171     | 67.86   | 2         | 0           | 0.79         |
+2 if 6 | 210    | 210     | 100.00  | 3         | 3           | 3.00         |
+3 if 6 | 210    | 210     | 100.00  | 3         | 2           | 2.79         |
+4 if 6 | 210    | 210     | 100.00  | 3         | 1           | 1.64         |
+------------------------------------------------------------------------------
+
+"A if B": lines with at least A numbers right when B numbers are picked.
+Tested: every combination of B numbers from the range.
+Covered: combinations that have at least one such line.
+Most / Fewest / Average hits: such lines for the best, worst and average combination.
+
+Best line for each combination of 6 picked numbers:
+  4 right: 135 (64.29%)
+  5 right: 72 (34.29%)
+  6 right: 3 (1.43%)
+
+Lines: 3 (0 repeated)
+No wheel for these numbers can have fewer than 2 lines (a floor from counting, not necessarily reachable).
+Lines each number is on (fewest 0, most 2):
+  1:2 2:2 3:2 4:2 5:2 6:2 7:2 8:2 9:2 10:0

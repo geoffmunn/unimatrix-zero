@@ -1,0 +1,46 @@
+Unimatrix Zero
+Version: 1.0.0
+
+Range: 10
+Line length: 8
+Picked: 4
+Cover: 4
+
+*****
+1 (33.33%): 1 2 3 4 5 6 7 8
+2 (59.52%): 1 2 3 4 5 6 9 10
+3 (79.05%): 1 2 3 4 7 8 9 10
+4 (92.38%): 1 2 5 6 7 8 9 10
+5 (100.0%): 3 4 5 6 7 8 9 10
+*****
+Total number of lines: 5
+Time taken: 0.13 seconds
+Optimisation runs:
+  1: 5 to 5 lines in 0 seconds (30 seconds per attempt, stop after 10 failed attempts)
+*****
+Coverage report (version: 1.0.0)
+
+Guarantee MET: at least 4 right on one line when 4 numbers are picked from 1 to 10, for all 210 combinations.
+
+Hits   | Tested | Covered | Percent | Most hits | Fewest hits | Average hits |
+------------------------------------------------------------------------------
+2 if 2 | 45     | 45      | 100.00  | 4         | 3           | 3.11         |
+2 if 3 | 120    | 120     | 100.00  | 5         | 4           | 4.67         |
+3 if 3 | 120    | 120     | 100.00  | 3         | 2           | 2.33         |
+2 if 4 | 210    | 210     | 100.00  | 5         | 5           | 5.00         |
+3 if 4 | 210    | 210     | 100.00  | 5         | 3           | 4.33         |
+4 if 4 | 210    | 210     | 100.00  | 3         | 1           | 1.67         |
+------------------------------------------------------------------------------
+
+"A if B": lines with at least A numbers right when B numbers are picked.
+Tested: every combination of B numbers from the range.
+Covered: combinations that have at least one such line.
+Most / Fewest / Average hits: such lines for the best, worst and average combination.
+
+Best line for each combination of 4 picked numbers:
+  4 right: 210 (100.00%)
+
+Lines: 5 (0 repeated)
+No wheel for these numbers can have fewer than 5 lines: this one is as small as possible.
+Lines each number is on (fewest 4, most 4):
+  1:4 2:4 3:4 4:4 5:4 6:4 7:4 8:4 9:4 10:4

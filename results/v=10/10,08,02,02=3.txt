@@ -1,0 +1,39 @@
+Unimatrix Zero
+Version: 1.0.0
+
+Range: 10
+Line length: 8
+Picked: 2
+Cover: 2
+
+*****
+1 (62.22%): 1 2 3 4 5 6 7 8
+2 (91.11%): 1 2 3 4 5 6 9 10
+3 (100.0%): 1 2 3 4 7 8 9 10
+*****
+Total number of lines: 3
+Time taken: 0.72 seconds
+Optimisation runs:
+  1: 3 to 3 lines in 0 seconds (30 seconds per attempt, stop after 10 failed attempts)
+*****
+Coverage report (version: 1.0.0)
+
+Guarantee MET: at least 2 right on one line when 2 numbers are picked from 1 to 10, for all 45 combinations.
+
+Hits   | Tested | Covered | Percent | Most hits | Fewest hits | Average hits |
+------------------------------------------------------------------------------
+2 if 2 | 45     | 45      | 100.00  | 3         | 1           | 1.87         |
+------------------------------------------------------------------------------
+
+"A if B": lines with at least A numbers right when B numbers are picked.
+Tested: every combination of B numbers from the range.
+Covered: combinations that have at least one such line.
+Most / Fewest / Average hits: such lines for the best, worst and average combination.
+
+Best line for each combination of 2 picked numbers:
+  2 right: 45 (100.00%)
+
+Lines: 3 (0 repeated)
+No wheel for these numbers can have fewer than 3 lines: this one is as small as possible.
+Lines each number is on (fewest 2, most 3):
+  1:3 2:3 3:3 4:3 5:2 6:2 7:2 8:2 9:2 10:2
