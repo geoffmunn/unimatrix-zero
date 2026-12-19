@@ -2013,6 +2013,29 @@ def test_compose_saves_a_wheel_the_program_reads(tmp_path, capsys):
         assert "Made from smaller wheels" in file.read()
 
 
+def test_compose_adds_a_coverage_report_when_asked(tmp_path, capsys):
+    results = str(tmp_path)
+    assert compose_module.main(["20", "6", "4", "8", "--results", results, "--report"]) == 0
+    assert "Report added to" in capsys.readouterr().out
+    with open(cli.saved_wheel_path(results, (20, 6, 8, 4))) as file:
+        text = file.read()
+    assert "Made from smaller wheels" in text and report_module.REPORT_MARKER in text
+    row = next(row for row in text.splitlines() if row.startswith("4 if 8"))
+    assert row.split("|")[3].strip() == "100.00"
+
+
+def test_report_counts_the_same_with_and_without_the_compiled_loop(monkeypatch):
+    wheel = (12, 6, 8, 6)
+    tickets = [tuple(range(start, start + 6)) for start in range(7)] + [(0, 2, 4, 6, 8, 10)]
+    compiled = report_module.build_report(*wheel, tickets)
+
+    class NoKernel:
+        available = False
+
+    monkeypatch.setattr(report_module, "kernel", NoKernel)
+    assert report_module.build_report(*wheel, tickets) == compiled
+
+
 def test_a_wheel_far_too_large_to_search_is_planned():
     # 3.4e13 draws; planned without looking at one of them.
     plan = compose_module.Plan((60, 6, 12, 5))

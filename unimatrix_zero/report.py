@@ -18,13 +18,65 @@ from typing import Sequence
 
 import numpy as np
 
-from . import __version__
+from . import __version__, kernel
 from .cover import Ticket
 from .engine import SCORE_THREADS, _score_pool, lex_batches, minimum_lines
 
 REPORT_MARKER = "*****\nCoverage report"
 # Line-by-combination cells compared at a time (one byte each, per thread).
 REPORT_CELLS = 16_000_000
+
+# Numbers a line can be held in as bits, for the compiled count.
+COMPILED_RANGE = 64
+
+if kernel.available:
+    from numba import njit
+
+    @njit(cache=True, nogil=True)
+    def _measure_compiled(batch, line_bits, lowest, top):
+        """For the combinations in the batch (rows of numbers) and each needed
+        count from lowest to top: combinations with a line that has that many
+        right, the most and fewest such lines for one combination, and such
+        lines in all; and the combinations by their best line.  The lines are
+        given as bits, one for each number."""
+        size = batch.shape[1]
+        covered = np.zeros(top + 1, dtype=np.int64)
+        most = np.zeros(top + 1, dtype=np.int64)
+        fewest = np.full(top + 1, line_bits.size, dtype=np.int64)
+        total = np.zeros(top + 1, dtype=np.int64)
+        best = np.zeros(size + 1, dtype=np.int64)
+        by_right = np.zeros(size + 1, dtype=np.int64)
+        for row in range(batch.shape[0]):
+            drawn = np.uint64(0)
+            for column in range(size):
+                drawn |= np.uint64(1) << np.uint64(batch[row, column])
+            by_right[:] = 0
+            for line in range(line_bits.size):
+                both = line_bits[line] & drawn
+                both = both - ((both >> np.uint64(1)) & np.uint64(0x5555555555555555))
+                both = (both & np.uint64(0x3333333333333333)) + (
+                    (both >> np.uint64(2)) & np.uint64(0x3333333333333333))
+                both = (both + (both >> np.uint64(4))) & np.uint64(0x0F0F0F0F0F0F0F0F)
+                by_right[(both * np.uint64(0x0101010101010101)) >> np.uint64(56)] += 1
+            lines = 0
+            highest = -1
+            for right in range(size, lowest - 1, -1):
+                lines += by_right[right]
+                if highest < 0 and lines:
+                    highest = right
+                if right <= top:
+                    if lines:
+                        covered[right] += 1
+                    most[right] = max(most[right], lines)
+                    fewest[right] = min(fewest[right], lines)
+                    total[right] += lines
+            if highest < 0:
+                highest = lowest - 1
+                while highest > 0 and by_right[highest] == 0:
+                    highest -= 1
+            best[highest] += 1
+        return covered, most, fewest, total, best
+
 
 def shown_percent(percent: float) -> float:
     """The percentage to two decimals, never rounded onto 100 or 0: anything
@@ -101,33 +153,49 @@ def build_report(
         on_line[list(ticket), index] = 1
     report.number_use = [int(count) for count in on_line.sum(axis=1)] if tickets else [0] * number_range
     batch_rows = max(1, REPORT_CELLS // on_line.shape[1])
+    # With numba the lines are counted in a compiled loop, many times as fast.
+    compiled = kernel.available and number_range <= COMPILED_RANGE and bool(tickets)
+    if compiled:
+        line_bits = np.array([sum(1 << number for number in ticket) for ticket in tickets], dtype=np.uint64)
 
     for size in range(2, picked + 1):
         needs = range(2, min(size, guarantee) + 1)
         rows = {needed: HitRow(needed, size, tested=comb(number_range, size)) for needed in needs}
         best_match = np.zeros(size + 1, dtype=np.int64)
 
-        def measure(batch: np.ndarray) -> tuple[dict[int, np.ndarray], np.ndarray]:
-            """Per combination in the batch: lines with each needed count, and the best line."""
+        def measure(batch: np.ndarray) -> tuple[dict[int, tuple[int, int, int, int]], np.ndarray]:
+            """For the batch: its best lines, and per needed count the combinations
+            covered and the most, fewest and total lines with that many right."""
+            if compiled:
+                covered, most, fewest, total, best = _measure_compiled(batch, line_bits, 2, needs[-1])
+                return {
+                    needed: (int(covered[needed]), int(most[needed]), int(fewest[needed]), int(total[needed]))
+                    for needed in needs
+                }, best
             right = np.zeros((batch.shape[0], on_line.shape[1]), dtype=np.uint8)
             for column in range(size):
                 right += on_line[batch[:, column]]
-            lines = {needed: np.count_nonzero(right >= needed, axis=1) for needed in needs}
-            return lines, np.bincount(right.max(axis=1), minlength=size + 1)
+            found = {}
+            for needed in needs:
+                counts = np.count_nonzero(right >= needed, axis=1)
+                found[needed] = (
+                    int(np.count_nonzero(counts)), int(counts.max()), int(counts.min()), int(counts.sum())
+                )
+            return found, np.bincount(right.max(axis=1), minlength=size + 1)
 
         batches = lex_batches(number_range, size, batch_rows)
         while True:
             wave = list(itertools.islice(batches, SCORE_THREADS))
             if not wave:
                 break
-            for lines, best in _score_pool().map(measure, wave):
+            for found, best in _score_pool().map(measure, wave):
                 best_match += best
                 for needed, row in rows.items():
-                    counts = lines[needed]
-                    row.covered += int(np.count_nonzero(counts))
-                    row.most = max(row.most, int(counts.max()))
-                    row.fewest = int(counts.min()) if row.fewest < 0 else min(row.fewest, int(counts.min()))
-                    row.total += int(counts.sum())
+                    covered, most, fewest, total = found[needed]
+                    row.covered += covered
+                    row.most = max(row.most, most)
+                    row.fewest = fewest if row.fewest < 0 else min(row.fewest, fewest)
+                    row.total += total
         report.rows.extend(rows.values())
         if size == picked:
             report.best_match = [int(count) for count in best_match]

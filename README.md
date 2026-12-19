@@ -543,8 +543,11 @@ python -m unimatrix_zero 7 4 4 5 --weighted
 python -m unimatrix_zero 9 4 4 6 --weighted
 python -m unimatrix_zero 12 6 6 8 --weighted
 python -m unimatrix_zero 8 4 4 5 --symmetric --symmetric-seconds 10 --weighted
-python -m unimatrix_zero.compose 30 10 10 20 --no-reference
+python -m unimatrix_zero.compose 30 10 10 20 --no-reference --report
 ```
+
+`--report` on the last command adds the coverage report to the saved wheel,
+as a built wheel has (all 30,045,015 draws are checked; a few minutes).
 
 ### Lonely draws first
 
@@ -701,6 +704,11 @@ draw:
 python -m unimatrix_zero.compose 80 10 9 20 --plan
 python -m unimatrix_zero.compose 80 10 9 20
 ```
+
+With `--report` the command adds a coverage report to the wheel it saves.
+That does look at every draw, so it is for wheels small enough to check
+(30/10/10/20, with 30 million draws, takes minutes); a wheel made earlier
+gets its report from `python -m unimatrix_zero 30 10 10 20 --report`.
 
 It makes the wheel out of smaller wheels. The numbers are split into two
 groups; a draw puts some of its numbers in the first group and the rest in the

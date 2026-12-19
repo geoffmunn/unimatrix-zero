@@ -450,6 +450,10 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--results", default=RESULTS_DIRECTORY, metavar="DIRECTORY",
                         help="directory the smaller wheels are read from and the wheel is saved "
                         "in (default: %(default)s)")
+    parser.add_argument("--report", action="store_true",
+                        help="add a coverage report to the saved wheel, as a built wheel has: "
+                        "every draw is then looked at, which takes minutes for a wheel with "
+                        "tens of millions of draws and cannot be done for one far larger")
     options = parser.parse_args(arguments)
     line_buffered = getattr(sys.stdout, "reconfigure", None)
     if line_buffered is not None:
@@ -498,6 +502,10 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         print(f"Cannot make this wheel: {error}")
         return 1
     print(f"{written} lines saved to {path}")
+    if options.report:
+        # Imported here: the command line draws on this module's file names.
+        from .cli import _report_saved_wheel
+        return _report_saved_wheel(path, options.results, wheel)
     return 0
 
 
