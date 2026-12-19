@@ -588,6 +588,12 @@ python -m unimatrix_zero 22 10 8 10 --lonely
 | --- | --- | --- |
 | 22/10/8/10 | 838 | 811 |
 | 24/10/8/10 | 1966 | 1923 |
+| 26/10/8/10 | 4261 | 4211 (power 1) |
+| 30/10/8/10 | 16553 | 16286 |
+
+The gain depends on the power: 30/10/8/10 comes to 16286 lines at the default
+1.5 and to 16501 at 2. The 30-number build takes some hours, and `--weighted`
+afterwards takes it to 16284 (`results/30,10,08,10=16284.txt`).
 
 It applies where Line length equals Picked and Guarantee is smaller, needs
 numba, keeps 46 bytes for every draw there is (30/10/8/10: 1.4 GB), and takes
