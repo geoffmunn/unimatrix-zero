@@ -57,9 +57,15 @@ those numbers.
 | `--swap` | After building the wheel (and after `--optimise`, if both are given), try to make it smaller by swapping whole lines (see Swapping whole lines). If the wheel is already saved, that wheel is made smaller. |
 | `--swap-effort AMOUNT` | How much work each search of `--swap` does (default 1, about 20 minutes on eight free cores whatever the wheel). The work is counted, not timed. |
 | `--swap-heat HEAT` | Run every search of `--swap` at this heat, with different seeds, instead of at the heats worked out from the wheel. |
+| `--weighted` | After building the wheel (after `--optimise` and before `--swap`, if those are given), try to make it smaller with the weighted searches (see Weighted searches). If the wheel is already saved, that wheel is made smaller. |
+| `--weighted-effort AMOUNT` | How much work each search of `--weighted` may do (default 1). The work is counted, not timed; a search that stops finding anything stops early. |
 | `--symmetric` | Build the wheel twice and keep the smaller: by way of a symmetric wheel (see below), and with full search as usual. Much smaller wheels where a layout suits the numbers. If the wheel is already saved and Range is twice Line length and twice Picked, that wheel is polished instead (see below). |
 | `--symmetric-seconds SECONDS` | How long each stage of `--symmetric`, and each round of polishing, may take (default 300); every layout is tried for a tenth of this first. |
-| `--seed NUMBER` | The seed of the random choices of `--symmetric` and `--swap` (default 2). The same seed gives the same wheel every time; another seed gives another wheel. |
+| `--coded` | Build the wheel in blocks of four from coded pairs (see Coded builds): for wheels where a line has to be among the numbers drawn (Guarantee equal to Line length), Range is a whole number of blocks of four and a line takes two numbers from every block but one, such as 24/10/10/16. |
+| `--coded-tries COUNT` | With `--coded`: build this many wheels, from the seeds `--seed`, `--seed` + 1 and so on, side by side, and keep the smallest (default 1). |
+| `--lonely` | Build the wheel by full search with the lonely draws weighted up (see Lonely draws first): for wheels where Line length equals Picked and Guarantee is smaller, such as 22/10/8/10. A few lines in a hundred fewer than full search; several times as long. |
+| `--lonely-power POWER` | With `--lonely`: how steeply a draw's weight rises as the uncovered draws around it get fewer (default 1.5; 0 is plain full search). |
+| `--seed NUMBER` | The seed of the random choices of `--symmetric`, `--coded`, `--weighted` and `--swap` (default 2). The same seed gives the same wheel every time; another seed gives another wheel. |
 | `--overwrite` | Build the wheel again even if one is already saved (otherwise nothing is built). A wheel saved with the same line count is replaced; others are kept. |
 | `--restart` | Start again from nothing even if an unfinished build of this wheel was saved (see below). |
 | `--report` | Build nothing: add a coverage report to the wheel already saved for these numbers, replacing any report it has. |
@@ -78,9 +84,10 @@ It looks at what is there and says what it chose:
 
 | What is there | What `--auto` does |
 |---------------|--------------------|
-| A reference wheel in `results/reference`, and no saved wheel as small | Starts from the reference (`--reference`), then `--optimise`, then `--swap` |
-| A saved wheel (and no smaller reference) | Makes that wheel smaller: `--optimise`, then `--swap` |
-| Nothing | Builds with `--symmetric` (which builds with full search too and keeps the smaller), then `--optimise`, then `--swap` |
+| A reference wheel in `results/reference`, and no saved wheel as small | Starts from the reference (`--reference`), then `--optimise`, then `--weighted`, then `--swap` |
+| A saved wheel (and no smaller reference) | Makes that wheel smaller: `--optimise`, then `--weighted`, then `--swap` |
+| Nothing, and the wheel has the shape for `--coded` (24/10/10/16) | Builds with `--coded`, then `--optimise`, then `--weighted`, then `--swap` |
+| Nothing | Builds with `--symmetric` (which builds with full search too and keeps the smaller), then `--optimise`, then `--weighted`, then `--swap` |
 
 Every step keeps the smallest wheel so far, so a step that finds nothing costs
 time and never lines. Run again, it carries on from the wheel it saved. The
@@ -252,6 +259,38 @@ numba.
 A wheel that is already regular gains nothing: the reference wheels of
 20/10/9/11 (789 lines), 20/10/10/15 (96) and 30/10/8/10 (15516) lose no line to
 it.
+
+### Weighted searches
+
+`--weighted` is a third way of making a complete wheel smaller. Where `--swap`
+looks at three lines to find one to take out and needs a heat that suits the
+wheel, these searches know for every line exactly how much it is needed (the
+combinations only that line covers) and always take out the least needed one.
+In place of heat they weigh combinations: one that stays uncovered weighs more
+with every step, and the line put in is the one that covers the most weight
+among the lines through an uncovered combination.
+
+```
+python -m unimatrix_zero 16 10 9 11 --symmetric --weighted
+```
+
+Eight searches run side by side, of two kinds and with different seeds. One
+kind always makes the step, which suits wheels where every line is needed for
+a good share of what it covers; the other makes it only when nothing is lost,
+which suits large, loosely packed wheels. The smallest wheel any of them finds
+is kept. The work is counted, not timed (`--weighted-effort`), and every random
+choice comes from `--seed`, so the same command gives the same wheel on any
+machine. It needs numba.
+
+It is quick where it works at all: 20/10/8/11 goes from 83 lines to 68 in
+seconds, 14/10/9/10 from the symmetric build comes to 42 lines and 16/10/9/11
+to 52. Those two, on separate numbers, make 30/10/9/20 in 94 lines:
+
+```
+python -m unimatrix_zero 14 10 9 10 --symmetric --symmetric-seconds 20 --weighted
+python -m unimatrix_zero 16 10 9 11 --symmetric --weighted
+python -m unimatrix_zero.compose 30 10 9 20 --no-reference
+```
 
 ### Symmetric builds
 
@@ -445,6 +484,96 @@ after being stopped, but the smallest complete wheel it had found is kept (also
 if it is the full search that is stopped), and running the command again
 finishes with that wheel.
 
+### Coded builds
+
+Some wheels where a line has to be among the numbers drawn (Guarantee equal to
+Line length) are far smaller than any search here finds: 24/10/10/16 comes out
+of full search with about 1000 lines and out of `--symmetric` with 912, and a
+wheel of 590 is known. Those wheels are put together, not found. `--coded`
+puts one together the same way:
+
+```
+python -m unimatrix_zero 24 10 10 16 --coded --coded-tries 16 --seed 1 --weighted
+```
+
+The numbers are taken in blocks of four. A block can be split into two pairs
+in three ways, and most lines of the wheel leave one block out and take one
+pair from each of the others. Such a line is a word (which split, block by
+block) and a side for each block (which pair of the split), and the lines come
+sixteen at a time: one word, with every choice of sides that has an even (or an
+odd) number of second pairs. This works because of what a draw leaves of a
+block: with one number missing, one pair of each split is still whole, so the
+side is forced and the split is free; with a pair missing, both are forced;
+with nothing missing, both are free, which lets the count of second pairs come
+out right. Three words that differ in every block, for each block left out,
+meet every forced split.
+
+1. The coded lines are chosen block by block to leave the fewest draws
+   uncovered, round and round until no choice changes (24/10/10/16: 288 lines
+   cover 81% of the draws).
+2. The rest is finished off greedily, the line that covers the most each time,
+   counted exactly over every line there is. A draw that holds a block whole
+   counts five times: those are covered first, by lines that hold whole blocks,
+   and the lines chosen for them cover many of the others on the way. Of lines
+   that cover as much the first in order is taken. Counted evenly, or with
+   equals taken at random, the wheel is a tenth larger.
+3. Lines that nothing depends on any more are dropped.
+4. Where a line can be whole blocks and two numbers more (24/10/10/16: two
+   blocks and a pair), those lines are chosen again, one set of whole blocks at
+   a time: they are taken out, and the draws left uncovered, all of which hold
+   those blocks whole, are covered by as few pairs of the other numbers as 300
+   greedy tries find. Stage 2 does not solve that small problem well: about 154
+   such lines come down to about 144. Then stage 3 again.
+
+The size depends on where stage 1 starts (24/10/10/16: 587 to 800 lines over
+sixteen seeds), so `--coded-tries` builds several wheels from consecutive
+seeds, side by side, and keeps the smallest. It needs numba, and applies only
+where the wheel has this shape (Range a whole number of blocks of four, three
+at least, and Line length two for every block but one); otherwise the wheel is
+built with full search.
+
+The command above gives 587 lines from the build, and the weighted searches
+take it to 576. With four small wheels it makes 30/10/10/20 in 855 lines (869
+is the smallest known to us), put together by `compose` (see Wheels too large
+to search):
+
+```
+python -m unimatrix_zero 24 10 10 16 --coded --coded-tries 16 --seed 1 --weighted
+python -m unimatrix_zero 7 4 4 5 --weighted
+python -m unimatrix_zero 9 4 4 6 --weighted
+python -m unimatrix_zero 12 6 6 8 --weighted
+python -m unimatrix_zero 8 4 4 5 --symmetric --symmetric-seconds 10 --weighted
+python -m unimatrix_zero.compose 30 10 10 20 --no-reference
+```
+
+### Lonely draws first
+
+Full search takes, every time, the line that covers the most draws not yet
+covered. The end of such a build is poor: once nineteen draws in twenty are
+covered the rest lie scattered, and each costs nearly a line of its own. In
+30/10/8/10 the last hundredth of the draws takes a third of the lines.
+
+`--lonely` is the same search with one change. A draw not yet covered counts
+for more the fewer uncovered draws there are around it (the draws that share
+at least Guarantee numbers with it): those are the draws that will be dear
+later. The line taken is the first that covers the most weight, so lines that
+mop up the edges of what is covered are preferred, and what is left stays in
+clumps a line can still cover many of.
+
+```
+python -m unimatrix_zero 22 10 8 10 --lonely
+```
+
+| Wheel | Full search | `--lonely` |
+| --- | --- | --- |
+| 22/10/8/10 | 838 | 811 |
+| 24/10/8/10 | 1966 | 1923 |
+
+It applies where Line length equals Picked and Guarantee is smaller, needs
+numba, keeps 46 bytes for every draw there is (30/10/8/10: 1.4 GB), and takes
+several times as long as full search. Nothing in it is random. The wheel can
+be made smaller afterwards with `--weighted` like any other.
+
 ### Joining two saved wheels
 
 A wheel can be built from two wheels already saved, both of one number fewer:
@@ -606,6 +735,9 @@ over in the whole.
   other.
 - `--results DIRECTORY` reads the smaller wheels from, and saves to, another
   directory.
+- `--no-reference` leaves out the wheels in the reference directory, so that
+  the wheel is made only from wheels this program built. The wheel asked for
+  is never one of its own parts, with or without this.
 
 A wheel made this way is far larger than the counting floor (the plan for
 80/10/9/20 from the wheels saved at the time of writing is 22 million lines

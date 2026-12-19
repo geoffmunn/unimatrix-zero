@@ -65,11 +65,13 @@ class ComposeError(Exception):
     """The wheel cannot be made from smaller wheels."""
 
 
-def saved_wheels(directory: str) -> dict[Wheel, tuple[int, str]]:
+def saved_wheels(directory: str, reference: bool = True) -> dict[Wheel, tuple[int, str]]:
     """The smallest wheel saved for each set of numbers in the directory and
-    its reference directory, by the names of the files: lines and path."""
+    (unless reference is False) its reference directory, by the names of the
+    files: lines and path."""
     found: dict[Wheel, tuple[int, str]] = {}
-    for folder in (directory, os.path.join(directory, REFERENCE_DIRECTORY)):
+    folders = (directory, os.path.join(directory, REFERENCE_DIRECTORY)) if reference else (directory,)
+    for folder in folders:
         try:
             names = sorted(os.listdir(folder))
         except OSError:
@@ -442,6 +444,9 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--plan", action="store_true",
                         help="do not write the wheel: say how many lines it would have, what it "
                         "would be made from, and which smaller wheels are worth building first")
+    parser.add_argument("--no-reference", action="store_true", dest="no_reference",
+                        help=f"leave out the wheels in the {REFERENCE_DIRECTORY} directory inside "
+                        "the results directory: only wheels this program built are drawn on")
     parser.add_argument("--results", default=RESULTS_DIRECTORY, metavar="DIRECTORY",
                         help="directory the smaller wheels are read from and the wheel is saved "
                         "in (default: %(default)s)")
@@ -452,7 +457,9 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     wheel = (options.range, options.line_length, options.picked, options.guarantee)
     started = time.perf_counter()
     try:
-        saved = saved_wheels(options.results)
+        saved = saved_wheels(options.results, reference=not options.no_reference)
+        # The wheel itself, if it is saved, is not a smaller wheel to make it from.
+        saved.pop(wheel, None)
         print(f"{len(saved)} saved wheels to draw on in {options.results}")
         plan = Plan(wheel, saved, note=print)
         lines = plan.lines_of()
