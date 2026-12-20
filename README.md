@@ -64,6 +64,7 @@ those numbers.
 | `--coded` | Build the wheel in blocks of four from coded pairs (see Coded builds): for wheels where a line has to be among the numbers drawn (Guarantee equal to Line length), Range is a whole number of blocks of four and a line takes two numbers from every block but one, such as 24/10/10/16. |
 | `--coded-tries COUNT` | With `--coded`: build this many wheels, from the seeds `--seed`, `--seed` + 1 and so on, side by side, and keep the smallest (default 1). |
 | `--lonely` | Build the wheel by full search with the lonely draws weighted up (see Lonely draws first): for wheels where Line length equals Picked and Guarantee is smaller, such as 22/10/8/10. A few lines in a hundred fewer than full search; several times as long. |
+| `--parts` | Build the wheel from smaller wheels on separate groups of its numbers (see From smaller wheels): the best split is planned, the smaller wheels that carry most of the lines are built with `--symmetric` and `--weighted` and saved, and the wheel is put together from them. `--auto` does this as well as its direct build. |
 | `--lonely-power POWER` | With `--lonely`: how steeply a draw's weight rises as the uncovered draws around it get fewer (default 1.5; 0 is plain full search). |
 | `--seed NUMBER` | The seed of the random choices of `--symmetric`, `--coded`, `--weighted` and `--swap` (default 2). The same seed gives the same wheel every time; another seed gives another wheel. |
 | `--overwrite` | Build the wheel again even if one is already saved (otherwise nothing is built). A wheel saved with the same line count is replaced; others are kept. |
@@ -86,8 +87,8 @@ It looks at what is there and says what it chose:
 |---------------|--------------------|
 | A reference wheel in `results/reference`, and no saved wheel as small | Starts from the reference (`--reference`), then `--optimise`, then `--weighted`, then `--swap` |
 | A saved wheel (and no smaller reference) | Makes that wheel smaller: `--optimise`, then `--weighted`, then `--swap` |
-| Nothing, and the wheel has the shape for `--coded` (24/10/10/16) | Builds with `--coded`, then `--optimise`, then `--weighted`, then `--swap` |
-| Nothing | Builds with `--symmetric` (which builds with full search too and keeps the smaller), then `--optimise`, then `--weighted`, then `--swap` |
+| Nothing, and the wheel has the shape for `--coded` (24/10/10/16) | Builds with `--coded`, and from smaller wheels (`--parts`), keeps the smaller; then `--optimise`, then `--weighted`, then `--swap` |
+| Nothing | Builds with `--symmetric` (which builds with full search too and keeps the smaller), and from smaller wheels (`--parts`), keeps the smaller; then `--optimise`, then `--weighted`, then `--swap` |
 
 Every step keeps the smallest wheel so far, so a step that finds nothing costs
 time and never lines. Run again, it carries on from the wheel it saved. The
@@ -334,6 +335,15 @@ structure directly:
     lines to choose from, for 52 groups of combinations; the smallest wheel
     they allow has 21470 lines, and the build finds it in the first seconds.
     Relaxing the symmetry afterwards, and `--optimise`, find nothing smaller.
+    Two layouts more come last. Where Range divides by four: one ring of all
+    the numbers, in which opposite numbers also change places, along a quarter
+    of the ring at a time (sixteen numbers change places in 256 ways;
+    16/6/6/8 comes to 448 lines, the smallest known). And with twelve numbers
+    or more: two sixes that move together. Six numbers can be split into
+    three pairs in fifteen ways, and those splits fall into six sets of five
+    that use every pair once; rearranging the six numbers rearranges the six
+    sets differently, and the second six stand for the sets (360 ways;
+    14/6/6/7 comes to 471 lines, the smallest known).
     Lines
     then come in whole groups (a line and everything the shifts turn it into),
     which makes the problem hundreds of times smaller: 20/10/9/10 has 184756
@@ -599,6 +609,34 @@ It applies where Line length equals Picked and Guarantee is smaller, needs
 numba, keeps 46 bytes for every draw there is (30/10/8/10: 1.4 GB), and takes
 several times as long as full search. Nothing in it is random. The wheel can
 be made smaller afterwards with `--weighted` like any other.
+
+### From smaller wheels
+
+Some wheels are best not built whole. Take 30/6/6/14: fourteen numbers drawn
+from thirty put at least seven among the numbers 1 to 14 or at least eight
+among 15 to 30, so a 14/6/6/7 wheel on the first group beside a 16/6/6/8 wheel
+on the second is a complete wheel. A direct build comes to about 1500 lines;
+the two smaller wheels come to 471 and 448, and 919 together, the smallest
+known.
+
+```
+python -m unimatrix_zero 30 6 6 14 --parts
+```
+
+`--parts` plans the split that gives the fewest lines (the same plan as
+`python -m unimatrix_zero.compose ... --plan`, see Wheels too large to search;
+only wheels this program built are drawn on), builds the smaller wheels that
+carry most of the lines - each with `--symmetric` and `--weighted`, with a
+tenth of `--symmetric-seconds` for a stage - saves them in the results
+directory, plans again, and puts the wheel together. The wheel is complete by
+the way it is put together, and `--optimise`, `--weighted` and `--swap` can
+follow as after any build. A smaller wheel is built only if at least 15% of
+the lines pass through it and it has no more than three million draws; one
+that is already saved is used as it is, so building a part better by hand and
+running `--parts --overwrite` again gives a smaller wheel.
+
+`--auto` does this for a new wheel as well as its direct build, and keeps the
+smaller of the two.
 
 ### Joining two saved wheels
 

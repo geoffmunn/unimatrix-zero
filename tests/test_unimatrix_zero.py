@@ -900,14 +900,58 @@ def test_symmetric_layouts_rearrange_the_numbers(pool):
 
 
 def _in_blocks(pool):
-    """The layouts without the ring with a number outside, which comes last where there is one."""
-    return [layout for layout in layouts(pool) if "outside" not in layout.name]
+    """The layouts without the ring with a number outside, the ring with opposite numbers
+    swapped and the two sixes, which come last where there are any."""
+    return [layout for layout in layouts(pool)
+            if not any(word in layout.name for word in ("outside", "opposite", "sixes"))]
+
+
+def _named(pool, word):
+    return next(layout for layout in layouts(pool) if word in layout.name)
+
+
+def _orders(layout):
+    """Every order the layout can put the numbers in."""
+    reached = {tuple(range(len(layout.generators[0])))}
+    frontier = list(reached)
+    while frontier:
+        new = [tuple(generator[n] for n in order) for order in frontier
+               for generator in layout.generators]
+        frontier = [order for order in set(new) if order not in reached]
+        reached.update(frontier)
+    return reached
+
+
+def test_a_ring_with_opposite_numbers_swapped_gives_the_smallest_16_6_6_8_known():
+    layout = _named(16, "opposite")
+    assert layout.apart and layout.name == "one ring of 16: opposite numbers swapped along a quarter of it"
+    assert len(_orders(layout)) == 256
+    assert not any("opposite" in layout.name for layout in layouts(14))      # in fours only
+    search = OrbitSearch((16, 6, 6, 8), layout.generators, False)
+    search.run(3, (0.5, 0.03), 3, lambda: False)
+    wheel = search.wheel()
+    assert count_uncovered(16, 6, 6, 8, wheel) == 0 and len(wheel) <= 460
+
+
+def test_two_sixes_moved_together_give_the_smallest_14_6_6_7_known():
+    layout = _named(14, "sixes")
+    assert layout.apart and layout.name.endswith("2 numbers left over")
+    orders = _orders(layout)
+    assert len(orders) == 360
+    # Every even order of the first six, each with one order of the second; the rest stay.
+    assert len({order[:6] for order in orders}) == 360 == len({order[6:12] for order in orders})
+    assert all(order[12:] == (12, 13) and sorted(order[:6]) == list(range(6)) for order in orders)
+    assert not any("sixes" in layout.name for layout in layouts(11))
+    search = OrbitSearch((14, 6, 6, 7), layout.generators, False)
+    search.run(3, (0.5, 0.03), 3, lambda: False)
+    wheel = search.wheel()
+    assert count_uncovered(14, 6, 6, 7, wheel) == 0 and len(wheel) <= 480
 
 
 def test_a_ring_with_a_number_outside_changes_places_in_many_ways():
     # 20 numbers: a ring of 19 and one outside, 20 x 19 x 9 orders of them.  6 numbers: 60.
     for pool, orders in ((20, 3420), (6, 60)):
-        layout = list(layouts(pool))[-1]
+        layout = _named(pool, "outside")
         assert layout.apart and layout.name == (
             f"one ring of {pool - 1} and a number outside: turned, multiplied and turned inside out")
         reached = {tuple(range(pool))}
@@ -920,9 +964,9 @@ def test_a_ring_with_a_number_outside_changes_places_in_many_ways():
         assert len(reached) == orders
     # Only where the ring is a prime number long.
     for pool in (10, 16, 21):
-        assert _in_blocks(pool) == list(layouts(pool))
+        assert not any("outside" in layout.name for layout in layouts(pool))
     # The few groups of lines it leaves are enough for a complete wheel.
-    search = OrbitSearch((8, 4, 4, 5), list(layouts(8))[-1].generators, False)
+    search = OrbitSearch((8, 4, 4, 5), _named(8, "outside").generators, False)
     search.run(0.2, (0.5, 0.03), 3, lambda: False)
     assert count_uncovered(8, 4, 4, 5, search.wheel()) == 0
 
@@ -2091,6 +2135,26 @@ def test_compose_records_the_commands_of_the_wheels_it_draws_on(tmp_path, capsys
     assert compose_module.commands_behind(plan, composed) == [
         f"[?] no command is recorded in {os.path.basename(part)}", composed,
     ]
+
+
+def test_parts_builds_the_smaller_wheels_and_puts_the_wheel_together(tmp_path, capsys):
+    results = str(tmp_path)
+    without = compose_module.Plan((16, 5, 8, 4)).lines_of()
+    arguments = ["16", "5", "4", "8", "--parts", "--symmetric-seconds", "10", "--no-report", "--results", results]
+    assert cli.main(arguments) == 0
+    said = capsys.readouterr().out
+    assert "Building the smaller wheel" in said and "From smaller wheels:" in said
+    path = cli.saved_wheel_path(results, (16, 5, 8, 4))
+    tickets, _, runs, _ = cli.load_saved_wheel(path, 16, 5)
+    assert len(tickets) <= without and count_uncovered(16, 5, 4, 8, tickets) == 0
+    assert runs[0].startswith("made from smaller wheels")
+    # The smaller wheels it built are saved beside it, each with its own command.
+    parts = [name for name in os.listdir(results) if not name.startswith("16,")]
+    assert parts
+    with open(os.path.join(results, parts[0])) as file:
+        assert "--symmetric --weighted --symmetric-seconds 1 " in report_module.saved_commands(file.read())[0]
+    with pytest.raises(SystemExit):
+        cli.main(["16", "5", "4", "8", "--parts", "--symmetric", "--results", results])
 
 
 def test_a_wheel_far_too_large_to_search_is_planned():

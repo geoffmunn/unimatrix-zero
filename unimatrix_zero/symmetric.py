@@ -343,6 +343,60 @@ def layouts(pool: int) -> Iterator[Layout]:
             ),
             apart=True,
         )
+    # A ring whose opposite numbers also change places, along a quarter of the
+    # ring at a time.  Turning the ring carries the quarter round, so opposite
+    # numbers end up swapped in many patterns: sixteen numbers change places
+    # in 256 ways.  The smallest wheel known for 16/6/6/8 (448 lines) is one.
+    half = pool // 2
+    if pool >= 8 and pool % 4 == 0:
+        yield Layout(
+            f"one ring of {pool}: opposite numbers swapped along a quarter of it",
+            (
+                tuple((x + 1) % pool for x in range(pool)),
+                tuple(
+                    x + half if x < pool // 4 else x - half if half <= x < half + pool // 4 else x
+                    for x in range(pool)
+                ),
+            ),
+            apart=True,
+        )
+    # Two sixes that move together.  Six numbers can be split into three
+    # pairs in fifteen ways, and those splits fall into six sets of five that
+    # between them use every pair once.  Rearranging the six numbers
+    # rearranges the six sets, in a different way: the second six stand for
+    # the sets.  The even rearrangements are kept (360 of them).  The
+    # smallest wheel known for 14/6/6/7 (471 lines) is one.
+    if pool >= 12:
+        yield Layout(
+            name("2 sixes moved together, the second as the first's sets of splits into pairs", 12),
+            tuple(move + tuple(range(12, pool)) for move in _two_sixes()),
+            apart=True,
+        )
+
+
+def _two_sixes() -> tuple[Permutation, Permutation]:
+    """Two rearrangements of the numbers 0..11 that between them give every
+    even rearrangement of 0..5, each with what it does to the six sets of
+    splits into pairs (numbers 6..11; see layouts)."""
+    pairs = list(itertools.combinations(range(6), 2))
+    splits = [
+        frozenset(split) for split in itertools.combinations(pairs, 3)
+        if len({number for pair in split for number in pair}) == 6
+    ]
+    sets = [
+        frozenset(five) for five in itertools.combinations(splits, 5)
+        if len({pair for split in five for pair in split}) == 15
+    ]
+
+    def together(move: Sequence[int]) -> Permutation:
+        def moved(five: frozenset) -> frozenset:
+            return frozenset(
+                frozenset(tuple(sorted((move[a], move[b]))) for a, b in split) for split in five
+            )
+
+        return tuple(move) + tuple(6 + sets.index(moved(five)) for five in sets)
+
+    return together((1, 2, 0, 3, 4, 5)), together((0, 2, 3, 4, 5, 1))
 
 
 # ------------------------------------------------------------------- orbits
