@@ -559,7 +559,8 @@ python -m unimatrix_zero.export "results/20,10,07,10=30.txt"
 This writes `results/20,10,07,10=30.export.txt` beside the results file: one line a
 row, two digits a number (`01 02 03 ...`). The name is the same with `.export.txt`
 in place of `.txt`, the results file is not changed, and several files can be
-given at once.
+given at once. If an export would overwrite a path supplied as input, the
+command skips that export, reports the conflict and continues with the others.
 
 ## The model
 
