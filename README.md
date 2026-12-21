@@ -92,8 +92,12 @@ It looks at what is there and says what it chose:
 | Nothing | Builds with `--symmetric` (which builds with full search too and keeps the smaller) |
 
 In every case it then puts the wheel together from smaller wheels as well
-(`--parts`) and keeps the smaller of the two, and goes on to `--optimise`,
-then `--weighted`, then `--swap`. A wheel with as few lines as any wheel can
+(`--parts`), and where `--lonely` applies (Line length equal to Picked, and a
+smaller Guarantee) builds it that way too, keeps the smallest, and goes on to
+`--optimise`, then `--weighted`, then `--swap`. The lonely-draws-first build
+gives the same wheel every time, so it is noted on the wheel's record and not
+run again for a wheel that has it there; it can take hours for a large wheel
+(about ten for 30/10/8/10). A wheel with as few lines as any wheel can
 have (the "fewest possible" of the coverage report) is finished there: the
 steps that could only look for a smaller one are left out.
 

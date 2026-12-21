@@ -36,7 +36,7 @@ from . import symmetric as symmetric_module
 from .swap import swap_search
 from .weighted import weighted_search
 from .coded import coded_build, fits as coded_fits
-from .lonely import LONELY_POWER, lonely_build
+from .lonely import LONELY_POWER, fits as lonely_fits, lonely_build
 from .symmetric import (
     SEED, STAGE_SECONDS, has_complement, polish_wheel, rebuild_wheel, symmetric_build, symmetric_core,
 )
@@ -357,7 +357,8 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
         "--weighted and then --swap; if a smaller reference wheel is in the reference directory, that is started "
         "from instead (--reference); and with neither, the wheel is built with --symmetric "
         "first. Whichever it starts from, the wheel is put together from smaller wheels as "
-        "well (--parts), and the smaller of the two is "
+        "well (--parts), and where --lonely applies and is not yet on the wheel's record, "
+        "built that way too, and the smallest is "
         "kept. The run says which it chose. The other options still set how long each "
         "step may take",
     )
@@ -610,6 +611,10 @@ def _counted_lines(count: int) -> str:
     return "One line" if count == 1 else f"{count} lines"
 
 
+# How a lonely-draws-first build is named on a wheel's record of runs.
+LONELY_RUN = "full search with the lonely draws weighted up"
+
+
 # --parts: a smaller wheel is built first if at least this share of the lines
 # pass through it, and it has no more draws or possible lines than this; so
 # many of them at most, in so many rounds (the plan is made again after each).
@@ -723,7 +728,10 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
             else:
                 options.symmetric = True
                 start = "nothing is saved: a new build with --symmetric"
-            start += ", and the wheel from smaller wheels (--parts), keeping the smaller"
+            start += ", and the wheel from smaller wheels (--parts)"
+            if lonely_fits((options.range, options.line_length, options.guarantee, options.picked)):
+                start += " and the one with the lonely draws first (--lonely)"
+            start += ", keeping the smallest"
         print(f"Auto: {start}; then --optimise, then --weighted, then --swap.", flush=True)
     # --reference: a wheel from the reference directory stands in for a build,
     # unless a wheel at least as small is already saved.
@@ -889,7 +897,7 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                 print(f"{error} Building with full search.", flush=True)
             else:
                 progress.save()
-                runs.append(f"built by full search with the lonely draws weighted up (power {options.lonely_power:g})")
+                runs.append(f"built by {LONELY_RUN} (power {options.lonely_power:g})")
                 print(f"Lonely-draws-first build: {len(tickets)} lines", flush=True)
         elif options.parts and (saved or continued):
             print("--parts only applies to a new build; carrying on from the saved lines.")
@@ -963,6 +971,26 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                 if len(made[0]) < len(tickets):
                     tickets[:] = made[0]
                     runs.append(made[1])
+                    progress.save()
+        if (auto_parts and proven is None and not smallest() and lonely_fits(parameters)
+                and not any(LONELY_RUN in run for run in runs)):
+            # --auto: the lonely-draws-first build as well, for the wheels it is for.
+            # It gives the same wheel every time, so a wheel whose record has it is not built again.
+            print(f"{len(tickets)} lines so far; now building with the lonely draws first", flush=True)
+            try:
+                lonely = lonely_build(
+                    parameters, note=lambda text: print(text, flush=True), power=options.lonely_power,
+                )
+            except EngineError as error:
+                print(f"{error} No lonely-draws-first build.", flush=True)
+            else:
+                kept = len(lonely) < len(tickets)
+                print(f"{len(tickets)} lines so far; lonely-draws-first build: {len(lonely)} lines; "
+                      f"keeping the {'lonely-draws-first build' if kept else 'wheel so far'}", flush=True)
+                runs.append(f"{LONELY_RUN} (power {options.lonely_power:g}) gave {len(lonely)} lines"
+                            + ("" if kept else f", not fewer than the {len(tickets)} there were"))
+                if kept:
+                    tickets[:] = lonely
                     progress.save()
         if proven is None and smallest() and (options.optimise or options.weighted or options.swap):
             # Nothing to look for: the searches are left out.

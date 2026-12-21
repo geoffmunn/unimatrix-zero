@@ -1741,6 +1741,8 @@ def test_swap_and_auto_from_the_command_line(tmp_path, capsys):
     # The wheel from smaller wheels is tried as well, and the smaller of the two kept.
     assert "Wheel so far: 7 lines; now building from smaller wheels" in out
     assert cli.saved_wheel_path(results, (10, 5, 4, 3)).endswith("10,05,03,04=7.txt")
+    # 10/5/3/4 is not a wheel --lonely is for (Line length is not Picked).
+    assert "lonely" not in out
     # --auto with nothing saved: a symmetric build first.  (In a directory of its
     # own: the run above saved the smaller wheels it built.)
     results = str(tmp_path / "nothing saved")
@@ -1934,6 +1936,25 @@ def test_lonely_from_the_command_line(tmp_path, capsys):
     # A wheel of another kind is built with full search, and says so.
     assert cli.main(["10", "5", "3", "4", "--lonely", "--no-report", "--results", results]) == 0
     assert "Building with full search" in capsys.readouterr().out
+
+
+def test_auto_tries_the_lonely_build_once_for_a_wheel_it_is_for(tmp_path, capsys):
+    results = str(tmp_path / "results")
+    arguments = ["12", "5", "4", "5", "--auto", "--symmetric-seconds", "0.5", "--optimise-seconds", "0.2",
+                 "--optimise-attempts", "1", "--weighted-effort", "0.0001", "--swap-effort", "0.0001",
+                 "--no-report", "--results", results]
+    assert cli.main(arguments) == 0
+    out = capsys.readouterr().out
+    lonely = len(lonely_module.lonely_build((12, 5, 4, 5)))
+    assert "and the one with the lonely draws first (--lonely)" in out
+    assert f"lonely-draws-first build: {lonely} lines" in out
+    saved = cli.saved_wheel_path(results, (12, 5, 5, 4))
+    wheel = cli.load_saved_wheel(saved, 12, 5)[0]
+    assert count_uncovered(12, 5, 4, 5, wheel) == 0 and len(wheel) <= lonely
+    assert f"full search with the lonely draws weighted up (power 1.5) gave {lonely} lines" in open(saved).read()
+    # It is on the wheel's record, and gives the same wheel every time: not built again.
+    assert cli.main(arguments) == 0
+    assert "now building with the lonely draws first" not in capsys.readouterr().out
 
 
 def test_a_layout_with_too_many_coverings_to_count_is_passed_over_at_once(monkeypatch):
