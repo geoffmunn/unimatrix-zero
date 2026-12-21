@@ -36,6 +36,7 @@ from . import symmetric as symmetric_module
 from .swap import swap_search
 from .weighted import weighted_search
 from .coded import coded_build, fits as coded_fits
+from .families import families_build, fits as families_fits, within_reach as families_within_reach
 from .lonely import LONELY_POWER, fits as lonely_fits, lonely_build
 from .symmetric import (
     SEED, STAGE_SECONDS, has_complement, polish_wheel, rebuild_wheel, symmetric_build, symmetric_core,
@@ -357,8 +358,8 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
         "--weighted and then --swap; if a smaller reference wheel is in the reference directory, that is started "
         "from instead (--reference); and with neither, the wheel is built with --symmetric "
         "first. Whichever it starts from, the wheel is put together from smaller wheels as "
-        "well (--parts), and where --lonely applies and is not yet on the wheel's record, "
-        "built that way too, and the smallest is "
+        "well (--parts), and where --lonely or --families applies and is not yet on the "
+        "wheel's record, built that way too, and the smallest is "
         "kept. The run says which it chose. The other options still set how long each "
         "step may take",
     )
@@ -449,6 +450,16 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
         "draws that would be left scattered at the end are covered on the way. A few lines "
         "in a hundred fewer than full search, and several times as long. Nothing in it is "
         "random",
+    )
+    parser.add_argument(
+        "--families", action="store_true",
+        help="build the wheel a family of lines at a time, for wheels where a line has to be "
+        "among the numbers drawn (Guarantee equal to Line length) and a Range of 31 at most, "
+        "however many draws there are (30/10/10/15). The numbers are laid out as a ring of "
+        "the largest prime the Range holds; lines that turn and multiply into one another "
+        "round the ring are a family, and whole families are taken, those that cover the "
+        "lonely draws first. The wheel is built with several weightings and the smallest "
+        "kept. Nothing in it is random",
     )
     parser.add_argument(
         "--lonely-power", type=float, default=LONELY_POWER, dest="lonely_power", metavar="POWER",
@@ -559,9 +570,9 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
     if options.lonely_power < 0:
         parser.error("--lonely-power cannot be negative.")
     if (options.join + options.symmetric + options.reference + options.coded + options.lonely
-            + options.parts > 1):
-        parser.error("--join, --symmetric, --reference, --coded, --lonely and --parts are six ways "
-                     "to come by a wheel; give one.")
+            + options.parts + options.families > 1):
+        parser.error("--join, --symmetric, --reference, --coded, --lonely, --parts and --families "
+                     "are seven ways to come by a wheel; give one.")
     if options.symmetric_pairs <= 0:
         parser.error("--symmetric-pairs must be more than 0.")
     return options
@@ -613,6 +624,8 @@ def _counted_lines(count: int) -> str:
 
 # How a lonely-draws-first build is named on a wheel's record of runs.
 LONELY_RUN = "full search with the lonely draws weighted up"
+# How a build from families of lines is named on a wheel's record of runs.
+FAMILIES_RUN = "whole families of lines round a ring, the lonely draws first"
 
 
 # --parts: a smaller wheel is built first if at least this share of the lines
@@ -708,7 +721,7 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         # --auto: the steps follow from what is saved (see the help text).
         options.optimise = options.weighted = options.swap = True
         if (options.join or options.symmetric or options.reference or options.coded
-                or options.lonely or options.parts):
+                or options.lonely or options.parts or options.families):
             start = "as asked"
         else:
             auto_parts = True
@@ -731,6 +744,8 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
             start += ", and the wheel from smaller wheels (--parts)"
             if lonely_fits((options.range, options.line_length, options.guarantee, options.picked)):
                 start += " and the one with the lonely draws first (--lonely)"
+            if families_within_reach((options.range, options.line_length, options.guarantee, options.picked)):
+                start += " and the one from families of lines (--families)"
             start += ", keeping the smallest"
         print(f"Auto: {start}; then --optimise, then --weighted, then --swap.", flush=True)
     # --reference: a wheel from the reference directory stands in for a build,
@@ -813,7 +828,7 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         proven = separate_lines(*parameters)
     if proven is not None:
         tickets[:] = proven
-        options.symmetric = options.coded = options.lonely = options.parts = False
+        options.symmetric = options.coded = options.lonely = options.parts = options.families = False
         options.optimise = options.swap = options.weighted = auto_parts = False
         print(f"{_counted_lines(len(tickets))} with no number in common: a complete wheel, "
               "and no wheel can have fewer lines.", flush=True)
@@ -899,6 +914,18 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                 progress.save()
                 runs.append(f"built by {LONELY_RUN} (power {options.lonely_power:g})")
                 print(f"Lonely-draws-first build: {len(tickets)} lines", flush=True)
+        elif options.families and (saved or continued):
+            print("--families only applies to a new build; carrying on from the saved lines.")
+        elif options.families:
+            # Whole families of lines round a ring (see families.py): complete as it comes.
+            try:
+                tickets[:], power = families_build(parameters, note=lambda text: print(text, flush=True))
+            except EngineError as error:
+                print(f"{error} Building with full search.", flush=True)
+            else:
+                progress.save()
+                runs.append(f"built from {FAMILIES_RUN} (power {power:g})")
+                print(f"Build from families of lines: {len(tickets)} lines", flush=True)
         elif options.parts and (saved or continued):
             print("--parts only applies to a new build; carrying on from the saved lines.")
         elif options.parts:
@@ -991,6 +1018,24 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                             + ("" if kept else f", not fewer than the {len(tickets)} there were"))
                 if kept:
                     tickets[:] = lonely
+                    progress.save()
+        if (auto_parts and proven is None and not smallest() and families_within_reach(parameters)
+                and not any(FAMILIES_RUN in run for run in runs)):
+            # --auto: the build from families of lines as well, for the wheels it is for.
+            # It gives the same wheel every time, so a wheel whose record has it is not built again.
+            print(f"{len(tickets)} lines so far; now building from families of lines", flush=True)
+            try:
+                families, power = families_build(parameters, note=lambda text: print(text, flush=True))
+            except EngineError as error:
+                print(f"{error} No build from families of lines.", flush=True)
+            else:
+                kept = len(families) < len(tickets)
+                print(f"{len(tickets)} lines so far; build from families of lines: {len(families)} lines; "
+                      f"keeping the {'build from families of lines' if kept else 'wheel so far'}", flush=True)
+                runs.append(f"{FAMILIES_RUN} (power {power:g}) gave {len(families)} lines"
+                            + ("" if kept else f", not fewer than the {len(tickets)} there were"))
+                if kept:
+                    tickets[:] = families
                     progress.save()
         if proven is None and smallest() and (options.optimise or options.weighted or options.swap):
             # Nothing to look for: the searches are left out.

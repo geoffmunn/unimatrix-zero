@@ -17,6 +17,7 @@ import unimatrix_zero.symmetric as symmetric_module
 import unimatrix_zero.swap as swap_module
 import unimatrix_zero.weighted as weighted_module
 import unimatrix_zero.coded as coded_module
+import unimatrix_zero.families as families_module
 import unimatrix_zero.lonely as lonely_module
 from unimatrix_zero import cli
 from unimatrix_zero.anneal import anneal, drop_unneeded_lines, shrink
@@ -1955,6 +1956,71 @@ def test_auto_tries_the_lonely_build_once_for_a_wheel_it_is_for(tmp_path, capsys
     # It is on the wheel's record, and gives the same wheel every time: not built again.
     assert cli.main(arguments) == 0
     assert "now building with the lonely draws first" not in capsys.readouterr().out
+
+
+def test_families_build_is_complete_made_of_whole_families_and_the_same_every_time():
+    parameters = (16, 6, 6, 8)
+    notes = []
+    wheel, power = families_module.families_build(parameters, note=notes.append)
+    assert count_uncovered(*parameters, wheel) == 0
+    assert (wheel, power) == families_module.families_build(parameters)
+    # The ring is of 13, with three numbers standing still: turned or doubled, the wheel is itself.
+    assert families_module.ring(16) == 13 and notes[0].startswith("Ring of 13, 3 standing still: 156 ways")
+    lines = set(wheel)
+    for line in wheel:
+        for move in (lambda n: (n + 1) % 13, lambda n: 2 * n % 13):
+            assert tuple(sorted(move(n) if n < 13 else n for n in line)) in lines
+    # The smallest of the powers is the one kept.
+    sizes = {p: len(families_module.families_build(parameters, powers=(p,))[0]) for p in (0.0, 2.0)}
+    assert len(wheel) == min(sizes.values()) and len(wheel) <= sizes[0.0]
+
+
+def test_families_build_only_for_wheels_with_a_line_among_the_numbers_drawn(monkeypatch):
+    assert families_module.fits((30, 10, 10, 15)) and families_module.within_reach((16, 6, 6, 8))
+    for parameters in ((30, 10, 8, 10), (16, 6, 6, 6), (33, 10, 10, 15), (4, 2, 2, 3)):
+        assert not families_module.fits(parameters) and not families_module.within_reach(parameters)
+        with pytest.raises(EngineError):
+            families_module.families_build(parameters)
+    # A wheel of the kind with more lines and draws than may be worked through is left alone.
+    monkeypatch.setattr(families_module, "WORK_LIMIT", 1000)
+    assert families_module.fits((16, 6, 6, 8)) and not families_module.within_reach((16, 6, 6, 8))
+    with pytest.raises(EngineError):
+        families_module.families_build((16, 6, 6, 8))
+
+
+def test_families_from_the_command_line(tmp_path, capsys):
+    results = str(tmp_path / "results")
+    assert cli.main(["14", "5", "5", "7", "--families", "--no-report", "--results", results]) == 0
+    saved = cli.saved_wheel_path(results, (14, 5, 7, 5))
+    wheel = cli.load_saved_wheel(saved, 14, 5)[0]
+    assert count_uncovered(14, 5, 5, 7, wheel) == 0
+    built, power = families_module.families_build((14, 5, 5, 7))
+    assert wheel == built
+    record = f"built from whole families of lines round a ring, the lonely draws first (power {power:g})"
+    assert record in open(saved).read()
+    assert "Build from families of lines" in capsys.readouterr().out
+    # A wheel of another kind is built with full search, and says so.
+    assert cli.main(["10", "5", "3", "4", "--families", "--no-report", "--results", results]) == 0
+    assert "Building with full search" in capsys.readouterr().out
+
+
+def test_auto_tries_the_families_build_once_for_a_wheel_it_is_for(tmp_path, capsys):
+    results = str(tmp_path / "results")
+    arguments = ["11", "4", "4", "6", "--auto", "--symmetric-seconds", "0.5", "--optimise-seconds", "0.2",
+                 "--optimise-attempts", "1", "--weighted-effort", "0.0001", "--swap-effort", "0.0001",
+                 "--no-report", "--results", results]
+    assert cli.main(arguments) == 0
+    out = capsys.readouterr().out
+    families = len(families_module.families_build((11, 4, 4, 6))[0])
+    assert "and the one from families of lines (--families)" in out
+    assert f"build from families of lines: {families} lines" in out
+    saved = cli.saved_wheel_path(results, (11, 4, 6, 4))
+    wheel = cli.load_saved_wheel(saved, 11, 4)[0]
+    assert count_uncovered(11, 4, 4, 6, wheel) == 0 and len(wheel) <= families
+    assert f"whole families of lines round a ring, the lonely draws first (power 0) gave {families} lines" in open(saved).read()
+    # It is on the wheel's record, and gives the same wheel every time: not built again.
+    assert cli.main(arguments) == 0
+    assert "now building from families of lines" not in capsys.readouterr().out
 
 
 def test_a_layout_with_too_many_coverings_to_count_is_passed_over_at_once(monkeypatch):

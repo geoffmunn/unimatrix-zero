@@ -64,6 +64,7 @@ those numbers.
 | `--coded` | Build the wheel in blocks of four from coded pairs (see Coded builds): for wheels where a line has to be among the numbers drawn (Guarantee equal to Line length), Range is a whole number of blocks of four and a line takes two numbers from every block but one, such as 24/10/10/16. |
 | `--coded-tries COUNT` | With `--coded`: build this many wheels, from the seeds `--seed`, `--seed` + 1 and so on, side by side, and keep the smallest (default 1). |
 | `--lonely` | Build the wheel by full search with the lonely draws weighted up (see Lonely draws first): for wheels where Line length equals Picked and Guarantee is smaller, such as 22/10/8/10. A few lines in a hundred fewer than full search; several times as long. |
+| `--families` | Build the wheel a family of lines at a time (see Families of lines): for wheels where a line has to be among the numbers drawn (Guarantee equal to Line length) and Range is 31 at most, however many draws there are, such as 30/10/10/15. `--auto` does this as well where it applies. |
 | `--parts` | Build the wheel from smaller wheels on separate groups of its numbers (see From smaller wheels): the best split is planned, the smaller wheels that carry most of the lines are built with `--symmetric` and `--weighted` and saved, and the wheel is put together from them. `--auto` does this as well as its direct build. |
 | `--lonely-power POWER` | With `--lonely`: how steeply a draw's weight rises as the uncovered draws around it get fewer (default 1.5; 0 is plain full search). |
 | `--seed NUMBER` | The seed of the random choices of `--symmetric`, `--coded`, `--weighted` and `--swap` (default 2). The same seed gives the same wheel every time; another seed gives another wheel. |
@@ -93,11 +94,13 @@ It looks at what is there and says what it chose:
 
 In every case it then puts the wheel together from smaller wheels as well
 (`--parts`), and where `--lonely` applies (Line length equal to Picked, and a
-smaller Guarantee) builds it that way too, keeps the smallest, and goes on to
-`--optimise`, then `--weighted`, then `--swap`. The lonely-draws-first build
-gives the same wheel every time, so it is noted on the wheel's record and not
-run again for a wheel that has it there; it can take hours for a large wheel
-(about ten for 30/10/8/10). A wheel with as few lines as any wheel can
+smaller Guarantee) builds it that way too, and where `--families` applies
+(Guarantee equal to Line length, Range 31 at most) that way as well, keeps the
+smallest, and goes on to `--optimise`, then `--weighted`, then `--swap`. The
+lonely-draws-first build and the build from families of lines give the same
+wheel every time, so each is noted on the wheel's record and not run again for
+a wheel that has it there; the first can take hours for a large wheel (about
+ten for 30/10/8/10), the second most of an hour (30/10/10/15). A wheel with as few lines as any wheel can
 have (the "fewest possible" of the coverage report) is finished there: the
 steps that could only look for a smaller one are left out.
 
@@ -620,6 +623,43 @@ It applies where Line length equals Picked and Guarantee is smaller, needs
 numba, keeps 46 bytes for every draw there is (30/10/8/10: 1.4 GB), and takes
 several times as long as full search. Nothing in it is random. The wheel can
 be made smaller afterwards with `--weighted` like any other.
+
+### Families of lines
+
+30/10/10/15 has 155 million draws and 30 million possible lines: too many for
+the symmetric build to tabulate, and full search leaves it at 55,668 lines.
+`--families` builds such a wheel out of whole families of lines.
+
+The numbers are laid out as a ring of the largest prime the Range holds (29
+for a Range of 30), with the numbers left over standing still. The ring can be
+turned, every number moved on by one, and multiplied, every number x moved to
+a times x counted round the ring: 29 x 28 = 812 ways in all. Lines that turn
+and multiply into one another are a family, and so are draws, and a wheel made
+of whole families covers whole families of draws. So the search is among 37,110
+families of lines and 191,280 families of draws, not among millions.
+
+Families are taken one at a time, each the one that covers the most for every
+line in it. As in `--lonely`, a family of draws not yet covered counts for more
+the less there is still uncovered around it, so the draws that would be left
+scattered at the end are covered on the way. How steeply is a power; the size
+of the wheel jumps about by a family or two from one power to the next, so the
+wheel is built once for each of eight powers and the smallest is kept. Families
+that turn out not to be needed are dropped at the end.
+
+```
+python -m unimatrix_zero 30 10 10 15 --families
+```
+
+| Power | 0 | 2 | 3 | 3.5 | 4.5 | 5 | 5.5 | 6.5 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 30/10/10/15 | 56637 | 55825 | 55622 | 55419 | 55216 | 55216 | 55216 | 55013 |
+
+It applies where Guarantee equals Line length, fewer numbers are in a line
+than are picked, and Range is from 5 to 31; it needs numba and a few gigabytes
+for the 30-number wheel (about 5), and is refused where the tables would not
+fit. Nothing in it is random. On small wheels the families are too coarse to
+do well (16/6/6/8: 611 lines) and the other builds are better; `--auto` tries
+it and keeps whichever wheel is smallest.
 
 ### From smaller wheels
 
