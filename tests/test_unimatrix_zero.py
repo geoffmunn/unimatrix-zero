@@ -1741,3 +1741,17 @@ def test_a_new_build_is_separate_lines_where_no_wheel_can_be_smaller(tmp_path, c
     path = cli.saved_wheel_path(results, (12, 4, 8, 2))
     assert path.endswith("=2.txt")
     assert cli.load_saved_wheel(path, 12, 4)[0] == [(0, 1, 2, 3), (4, 5, 6, 7)]
+
+
+def test_saved_wheel_path_skips_directories_named_like_results(tmp_path):
+    wheel = (9, 4, 3, 2)
+    (tmp_path / cli.result_file_name(*wheel, 1)).mkdir()
+    assert cli.saved_wheel_path(str(tmp_path), wheel) is None
+
+    earlier = tmp_path / cli.earlier_file_name(*wheel)
+    earlier.touch()
+    assert cli.saved_wheel_path(str(tmp_path), wheel) == str(earlier)
+
+    saved = tmp_path / cli.result_file_name(*wheel, 10)
+    saved.touch()
+    assert cli.saved_wheel_path(str(tmp_path), wheel) == str(saved)

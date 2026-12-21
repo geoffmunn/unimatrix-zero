@@ -77,7 +77,7 @@ def saved_wheel_path(directory: str, wheel: tuple[int, int, int, int]) -> Option
     named = re.compile(re.escape(_stem(*wheel)) + r"=(\d+)\.txt$")
     try:
         counts = [(int(found.group(1)), name) for name in os.listdir(directory)
-                  if (found := named.match(name))]
+                  if (found := named.match(name)) and os.path.isfile(os.path.join(directory, name))]
     except OSError:
         return None
     if counts:
