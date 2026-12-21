@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import random
 from dataclasses import dataclass, field
 from math import comb
@@ -84,6 +85,11 @@ def parse_cover_text(text: str, bar_is_comment: bool = False) -> tuple[list[Tick
     tickets: list[Ticket] = []
     locked: list[bool] = []
     pick: Optional[int] = None
+    # The editor reads legacy files as Latin-1, while pasted text is Unicode.
+    for prefix in ("\ufeff", codecs.BOM_UTF8.decode("latin-1")):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+            break
     in_user_data = False
     for line_number, raw in enumerate(text.splitlines(), start=1):
         line = raw.split(";", 1)[0]
