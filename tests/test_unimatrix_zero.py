@@ -10,10 +10,15 @@ import numpy as np
 import pytest
 
 import unimatrix_zero
+import unimatrix_zero.compose as compose_module
 import unimatrix_zero.engine as engine_module
 import unimatrix_zero.report as report_module
 import unimatrix_zero.symmetric as symmetric_module
 import unimatrix_zero.swap as swap_module
+import unimatrix_zero.weighted as weighted_module
+import unimatrix_zero.coded as coded_module
+import unimatrix_zero.families as families_module
+import unimatrix_zero.lonely as lonely_module
 from unimatrix_zero import cli
 from unimatrix_zero.anneal import anneal, drop_unneeded_lines, shrink
 from unimatrix_zero.cover import Cover, CoverError, parse_cover_text
@@ -513,7 +518,9 @@ def test_report_is_attached_once_and_says_whether_the_guarantee_holds(tmp_path, 
     assert cli.main(arguments + ["--report"]) == 0
     assert cli.main(arguments + ["--report"]) == 0                # refreshed, not repeated
     reported = path.read_text()
-    assert reported.startswith(plain + "\n*****\nCoverage report")
+    # The command joins the record of commands, once, and the report follows.
+    noted = f"\n  2: [{unimatrix_zero.__version__}] python -m unimatrix_zero 9 4 2 3 --report"
+    assert reported.startswith(plain + noted + "\n*****\nCoverage report")
     assert reported.count("Coverage report") == 1
     assert "Guarantee MET" in reported and "2 if 3 | 84 " in reported
 
@@ -731,7 +738,9 @@ def test_optimise_makes_a_saved_wheel_smaller_without_rebuilding(tmp_path, capsy
     if len(again) == len(tickets):
         assert again == tickets and text.partition("Coverage report")[2] == report_before
     assert cli.load_saved_wheel(str(path), 10, 6)[2] == [
-        row.split(": ", 1)[1] for row in text.splitlines() if re.match(r"  \d+: ", row)
+        row.split(": ", 1)[1]
+        for row in text.partition(report_module.COMMANDS_HEADING)[0].splitlines()
+        if re.match(r"  \d+: ", row)
     ]
 
 
@@ -892,14 +901,58 @@ def test_symmetric_layouts_rearrange_the_numbers(pool):
 
 
 def _in_blocks(pool):
-    """The layouts without the ring with a number outside, which comes last where there is one."""
-    return [layout for layout in layouts(pool) if "outside" not in layout.name]
+    """The layouts without the ring with a number outside, the ring with opposite numbers
+    swapped and the two sixes, which come last where there are any."""
+    return [layout for layout in layouts(pool)
+            if not any(word in layout.name for word in ("outside", "opposite", "sixes"))]
+
+
+def _named(pool, word):
+    return next(layout for layout in layouts(pool) if word in layout.name)
+
+
+def _orders(layout):
+    """Every order the layout can put the numbers in."""
+    reached = {tuple(range(len(layout.generators[0])))}
+    frontier = list(reached)
+    while frontier:
+        new = [tuple(generator[n] for n in order) for order in frontier
+               for generator in layout.generators]
+        frontier = [order for order in set(new) if order not in reached]
+        reached.update(frontier)
+    return reached
+
+
+def test_a_ring_with_opposite_numbers_swapped_gives_the_smallest_16_6_6_8_known():
+    layout = _named(16, "opposite")
+    assert layout.apart and layout.name == "one ring of 16: opposite numbers swapped along a quarter of it"
+    assert len(_orders(layout)) == 256
+    assert not any("opposite" in layout.name for layout in layouts(14))      # in fours only
+    search = OrbitSearch((16, 6, 6, 8), layout.generators, False)
+    search.run(3, (0.5, 0.03), 3, lambda: False)
+    wheel = search.wheel()
+    assert count_uncovered(16, 6, 6, 8, wheel) == 0 and len(wheel) <= 460
+
+
+def test_two_sixes_moved_together_give_the_smallest_14_6_6_7_known():
+    layout = _named(14, "sixes")
+    assert layout.apart and layout.name.endswith("2 numbers left over")
+    orders = _orders(layout)
+    assert len(orders) == 360
+    # Every even order of the first six, each with one order of the second; the rest stay.
+    assert len({order[:6] for order in orders}) == 360 == len({order[6:12] for order in orders})
+    assert all(order[12:] == (12, 13) and sorted(order[:6]) == list(range(6)) for order in orders)
+    assert not any("sixes" in layout.name for layout in layouts(11))
+    search = OrbitSearch((14, 6, 6, 7), layout.generators, False)
+    search.run(3, (0.5, 0.03), 3, lambda: False)
+    wheel = search.wheel()
+    assert count_uncovered(14, 6, 6, 7, wheel) == 0 and len(wheel) <= 480
 
 
 def test_a_ring_with_a_number_outside_changes_places_in_many_ways():
     # 20 numbers: a ring of 19 and one outside, 20 x 19 x 9 orders of them.  6 numbers: 60.
     for pool, orders in ((20, 3420), (6, 60)):
-        layout = list(layouts(pool))[-1]
+        layout = _named(pool, "outside")
         assert layout.apart and layout.name == (
             f"one ring of {pool - 1} and a number outside: turned, multiplied and turned inside out")
         reached = {tuple(range(pool))}
@@ -912,9 +965,9 @@ def test_a_ring_with_a_number_outside_changes_places_in_many_ways():
         assert len(reached) == orders
     # Only where the ring is a prime number long.
     for pool in (10, 16, 21):
-        assert _in_blocks(pool) == list(layouts(pool))
+        assert not any("outside" in layout.name for layout in layouts(pool))
     # The few groups of lines it leaves are enough for a complete wheel.
-    search = OrbitSearch((8, 4, 4, 5), list(layouts(8))[-1].generators, False)
+    search = OrbitSearch((8, 4, 4, 5), _named(8, "outside").generators, False)
     search.run(0.2, (0.5, 0.03), 3, lambda: False)
     assert count_uncovered(8, 4, 4, 5, search.wheel()) == 0
 
@@ -1681,16 +1734,293 @@ def test_swap_and_auto_from_the_command_line(tmp_path, capsys):
     assert saved.endswith("10,05,03,04=7.txt") and "swap search, effort 0.0002, seed 2" in open(saved).read()
     # --auto with a wheel saved: --optimise and --swap on that wheel.
     capsys.readouterr()
-    assert cli.main(["10", "5", "3", "4", "--auto", "--optimise-seconds", "0.2", "--optimise-attempts", "1",
-                     "--swap-effort", "0.0001", "--no-report", "--results", results]) == 0
+    assert cli.main(["10", "5", "3", "4", "--auto", "--symmetric-seconds", "0.5", "--optimise-seconds", "0.2",
+                     "--optimise-attempts", "1", "--swap-effort", "0.0001", "--no-report",
+                     "--results", results]) == 0
     out = capsys.readouterr().out
     assert "Auto: a wheel is already saved" in out and "by swapping lines" in out
-    # --auto with nothing saved: a symmetric build first.
+    # The wheel from smaller wheels is tried as well, and the smaller of the two kept.
+    assert "Wheel so far: 7 lines; now building from smaller wheels" in out
+    assert cli.saved_wheel_path(results, (10, 5, 4, 3)).endswith("10,05,03,04=7.txt")
+    # 10/5/3/4 is not a wheel --lonely is for (Line length is not Picked).
+    assert "lonely" not in out
+    # --auto with nothing saved: a symmetric build first.  (In a directory of its
+    # own: the run above saved the smaller wheels it built.)
+    results = str(tmp_path / "nothing saved")
     assert cli.main(["9", "4", "2", "3", "--auto", "--symmetric-seconds", "0.5", "--optimise-seconds", "0.2",
                      "--optimise-attempts", "1", "--swap-effort", "0.0001", "--no-report",
                      "--results", results]) == 0
     assert "Auto: nothing is saved" in capsys.readouterr().out
     assert cli.saved_wheel_path(results, (9, 4, 3, 2)) is not None
+
+
+@pytest.mark.skipif(not weighted_module.available, reason="needs numba")
+def test_weighted_search_takes_a_line_out_and_gives_the_same_wheel_every_time():
+    """10/5/3/4: the 8 lines a plain build gives come down to 7, the fewest there can be."""
+    parameters = (10, 5, 3, 4)
+    seen, notes = [], []
+    wheel = weighted_module.weighted_search(
+        parameters, SWAP_START, 0.0001, seed=2, reduced=seen.append, note=notes.append)
+    assert len(wheel) == 7 and len(set(wheel)) == 7 and count_uncovered(*parameters, wheel) == 0
+    assert seen and len(seen[-1]) == 7
+    # Every search is reported, in its order, and the kinds take turns.
+    assert len(notes) == 1 + weighted_module.SEARCHES and notes[0].startswith("8 weighted searches")
+    assert "(plateau)" in notes[1] and "(weighted)" in notes[2]
+    assert weighted_module.weighted_search(parameters, SWAP_START, 0.0001, seed=2) == wheel
+    # One kind alone, and fewer searches, when asked.
+    alone = []
+    weighted_module.weighted_search(parameters, SWAP_START, 0.0001, kinds=("weighted",), searches=2, note=alone.append)
+    assert len(alone) == 3 and all("(weighted)" in note for note in alone[1:])
+    # A wheel that cannot be smaller comes back as it is, and an incomplete one is refused.
+    assert weighted_module.weighted_search((6, 3, 3, 6), [(0, 1, 2)], 0.0001) == [(0, 1, 2)]
+    with pytest.raises(EngineError):
+        weighted_module.weighted_search(parameters, SWAP_START[:5], 0.0001)
+    with pytest.raises(EngineError, match="ranges up to"):
+        weighted_module.weighted_search((40, 5, 2, 5), [(0, 1, 2, 3, 4)], 0.0001)
+
+
+@pytest.mark.skipif(not weighted_module.available, reason="needs numba")
+def test_weighted_search_keeps_count_of_what_only_one_line_covers():
+    """The counts, and how much each line is needed, stay right as lines come and go."""
+    parameters = (12, 5, 3, 6)
+    rng = random.Random(5)
+    lines = sorted({tuple(sorted(rng.sample(range(12), 5))) for _ in range(14)})
+    search = weighted_module._Search(parameters, lines, "weighted", 1)
+
+    def check():
+        engine = CoverageEngine(*parameters, track_tables=False)
+        held = search.wheel()
+        for line in held:
+            engine.add_ticket(line)
+        covered = (search.word >> 16) & 0xFF
+        assert np.array_equal(covered[: engine._count.size] > 0, engine._count > 0)
+        assert search.uncovered == engine.uncovered
+        assert int(search.state[5]) == int((covered == 1).sum())
+        # A line is needed for the draws nothing else covers (every weight is still 1).
+        for index in range(search.lines):
+            alone = CoverageEngine(*parameters, track_tables=False)
+            for other in range(search.lines):
+                if other != index:
+                    alone.add_ticket(tuple(n for n in range(12) if search.bits[other] >> n & 1))
+            assert int(search.need[index]) == alone.uncovered - engine.uncovered
+
+    check()
+    search.take_out()
+    assert search.lines == len(lines) - 1
+    check()
+    search.take_out()
+    check()
+
+
+@pytest.mark.skipif(not weighted_module.available, reason="needs numba")
+def test_weighted_from_the_command_line(tmp_path, capsys):
+    results = str(tmp_path / "results")
+    rows = [f"{index} (0%): {' '.join(str(number + 1) for number in line)}" for index, line in enumerate(SWAP_START, 1)]
+    os.makedirs(results)
+    with open(os.path.join(results, "10,05,03,04=8.txt"), "w") as file:
+        file.write(chr(10).join(["*****"] + rows + ["*****", "Total number of lines: 8"]))
+    assert cli.main(["10", "5", "3", "4", "--weighted", "--weighted-effort", "0.0001", "--no-report",
+                     "--results", results]) == 0
+    saved = cli.saved_wheel_path(results, (10, 5, 4, 3))
+    assert saved.endswith("10,05,03,04=7.txt")
+    assert "weighted searches, effort 0.0001, seed 2" in open(saved).read()
+    assert "weighted searches" in capsys.readouterr().out
+
+
+def test_coded_build_is_complete_and_the_same_every_time():
+    for parameters in ((12, 4, 4, 8), (16, 6, 6, 10), (16, 6, 6, 11)):
+        wheel = coded_module.coded_build(parameters, seed=2)
+        assert count_uncovered(*parameters, wheel) == 0
+        assert wheel == sorted(set(wheel)) and all(len(line) == parameters[1] for line in wheel)
+        assert wheel == coded_module.coded_build(parameters, seed=2)
+        # No line can be done without.
+        for at in range(len(wheel)):
+            assert count_uncovered(*parameters, wheel[:at] + wheel[at + 1:]) > 0
+
+
+def test_coded_build_keeps_the_smallest_of_several_tries():
+    parameters = (16, 6, 6, 10)
+    notes = []
+    several = coded_module.coded_build(parameters, seed=2, note=notes.append, tries=3)
+    singles = [coded_module.coded_build(parameters, seed=seed) for seed in (2, 3, 4)]
+    assert several == min(singles, key=len)
+    assert len(notes) == 3 and all(note.startswith('Seed ') for note in notes)
+
+
+def test_whole_block_lines_are_chosen_again_with_fewer():
+    # 16/6/6/10: a line can be one whole block and two numbers more.  A wheel
+    # padded with every such line of the first block gets most of them back out.
+    parameters = (16, 6, 6, 10)
+    wheel = coded_module.coded_build(parameters, seed=2)
+    padded = sorted(set(wheel) | {
+        (0, 1, 2, 3) + pair for pair in itertools.combinations(range(4, 16), 2)
+    })
+    binom = coded_module._binomials(17)
+    covering = np.zeros(comb(16, 10), dtype=np.int32)
+    coded_module._counted(np.array(padded, dtype=np.int64), 16, 10, binom, covering)
+    fewer = coded_module._fewer_whole_block_lines(
+        padded, parameters, binom, covering, np.random.default_rng(1))
+    assert count_uncovered(*parameters, fewer) == 0
+    assert len(fewer) < len(wheel) + 15 < len(padded)
+    # The count of lines covering each draw was kept up to date.
+    again = np.zeros_like(covering)
+    coded_module._counted(np.array(fewer, dtype=np.int64), 16, 10, binom, again)
+    assert (again == covering).all()
+    # Nothing to choose again where a line is not whole blocks and two numbers.
+    other = coded_module.coded_build((20, 8, 8, 13), seed=2)
+    assert coded_module._fewer_whole_block_lines(
+        other, (20, 8, 8, 13), coded_module._binomials(21), np.zeros(1, dtype=np.int32),
+        np.random.default_rng(1)) == other
+
+
+def test_coded_build_only_for_wheels_that_fit():
+    assert coded_module.fits((24, 10, 10, 16))
+    for parameters in ((24, 10, 8, 16), (22, 10, 10, 16), (24, 8, 8, 16), (8, 2, 2, 4)):
+        assert not coded_module.fits(parameters)
+        with pytest.raises(EngineError):
+            coded_module.coded_build(parameters)
+
+
+def test_coded_from_the_command_line(tmp_path, capsys):
+    results = str(tmp_path / "results")
+    assert cli.main(["16", "6", "6", "10", "--coded", "--coded-tries", "2", "--no-report",
+                     "--results", results]) == 0
+    saved = cli.saved_wheel_path(results, (16, 6, 10, 6))
+    wheel = cli.load_saved_wheel(saved, 16, 6)[0]
+    assert count_uncovered(16, 6, 6, 10, wheel) == 0
+    assert len(wheel) == len(coded_module.coded_build((16, 6, 6, 10), seed=2, tries=2))
+    assert "built in blocks of four from coded pairs, 2 tries from seed 2" in open(saved).read()
+    assert "Coded build" in capsys.readouterr().out
+    # --auto with nothing saved, for a wheel of this shape: a coded build first.
+    assert cli.main(["12", "4", "4", "8", "--auto", "--optimise-seconds", "0.2", "--optimise-attempts", "1",
+                     "--weighted-effort", "0.0001", "--swap-effort", "0.0001", "--no-report",
+                     "--results", results]) == 0
+    assert "a new build with --coded" in capsys.readouterr().out
+    assert cli.saved_wheel_path(results, (12, 4, 8, 4)) is not None
+    # A wheel that does not fit is built with full search, and says so.
+    assert cli.main(["10", "5", "3", "4", "--coded", "--no-report", "--results", results]) == 0
+    assert "Building with full search" in capsys.readouterr().out
+
+
+def test_lonely_build_is_complete_the_same_every_time_and_no_larger_than_full_search():
+    parameters = (16, 6, 4, 6)
+    wheel = lonely_module.lonely_build(parameters)
+    assert count_uncovered(*parameters, wheel) == 0
+    assert wheel == lonely_module.lonely_build(parameters)
+    # With no weighting up it is full search itself, less the lines not needed at the end.
+    plain = lonely_module.lonely_build(parameters, power=0.0)
+    assert count_uncovered(*parameters, plain) == 0
+    assert len(wheel) <= len(plain)
+    # Every line is needed: without any one of them a draw is left uncovered.
+    for at in range(0, len(wheel), 7):
+        assert count_uncovered(*parameters, wheel[:at] + wheel[at + 1:]) > 0
+
+
+def test_lonely_build_only_for_wheels_with_lines_as_long_as_the_draw():
+    assert lonely_module.fits((30, 10, 8, 10))
+    for parameters in ((24, 10, 10, 16), (20, 10, 8, 11), (16, 6, 6, 6)):
+        assert not lonely_module.fits(parameters)
+        with pytest.raises(EngineError):
+            lonely_module.lonely_build(parameters)
+
+
+def test_lonely_from_the_command_line(tmp_path, capsys):
+    results = str(tmp_path / "results")
+    assert cli.main(["14", "6", "4", "6", "--lonely", "--lonely-power", "2", "--no-report",
+                     "--results", results]) == 0
+    saved = cli.saved_wheel_path(results, (14, 6, 6, 4))
+    wheel = cli.load_saved_wheel(saved, 14, 6)[0]
+    assert count_uncovered(14, 6, 4, 6, wheel) == 0
+    assert wheel == lonely_module.lonely_build((14, 6, 4, 6), power=2.0)
+    assert "built by full search with the lonely draws weighted up (power 2)" in open(saved).read()
+    assert "Lonely-draws-first build" in capsys.readouterr().out
+    # A wheel of another kind is built with full search, and says so.
+    assert cli.main(["10", "5", "3", "4", "--lonely", "--no-report", "--results", results]) == 0
+    assert "Building with full search" in capsys.readouterr().out
+
+
+def test_auto_tries_the_lonely_build_once_for_a_wheel_it_is_for(tmp_path, capsys):
+    results = str(tmp_path / "results")
+    arguments = ["12", "5", "4", "5", "--auto", "--symmetric-seconds", "0.5", "--optimise-seconds", "0.2",
+                 "--optimise-attempts", "1", "--weighted-effort", "0.0001", "--swap-effort", "0.0001",
+                 "--no-report", "--results", results]
+    assert cli.main(arguments) == 0
+    out = capsys.readouterr().out
+    lonely = len(lonely_module.lonely_build((12, 5, 4, 5)))
+    assert "and the one with the lonely draws first (--lonely)" in out
+    assert f"lonely-draws-first build: {lonely} lines" in out
+    saved = cli.saved_wheel_path(results, (12, 5, 5, 4))
+    wheel = cli.load_saved_wheel(saved, 12, 5)[0]
+    assert count_uncovered(12, 5, 4, 5, wheel) == 0 and len(wheel) <= lonely
+    assert f"full search with the lonely draws weighted up (power 1.5) gave {lonely} lines" in open(saved).read()
+    # It is on the wheel's record, and gives the same wheel every time: not built again.
+    assert cli.main(arguments) == 0
+    assert "now building with the lonely draws first" not in capsys.readouterr().out
+
+
+def test_families_build_is_complete_made_of_whole_families_and_the_same_every_time():
+    parameters = (16, 6, 6, 8)
+    notes = []
+    wheel, power = families_module.families_build(parameters, note=notes.append)
+    assert count_uncovered(*parameters, wheel) == 0
+    assert (wheel, power) == families_module.families_build(parameters)
+    # The ring is of 13, with three numbers standing still: turned or doubled, the wheel is itself.
+    assert families_module.ring(16) == 13 and notes[0].startswith("Ring of 13, 3 standing still: 156 ways")
+    lines = set(wheel)
+    for line in wheel:
+        for move in (lambda n: (n + 1) % 13, lambda n: 2 * n % 13):
+            assert tuple(sorted(move(n) if n < 13 else n for n in line)) in lines
+    # The smallest of the powers is the one kept.
+    sizes = {p: len(families_module.families_build(parameters, powers=(p,))[0]) for p in (0.0, 2.0)}
+    assert len(wheel) == min(sizes.values()) and len(wheel) <= sizes[0.0]
+
+
+def test_families_build_only_for_wheels_with_a_line_among_the_numbers_drawn(monkeypatch):
+    assert families_module.fits((30, 10, 10, 15)) and families_module.within_reach((16, 6, 6, 8))
+    for parameters in ((30, 10, 8, 10), (16, 6, 6, 6), (33, 10, 10, 15), (4, 2, 2, 3)):
+        assert not families_module.fits(parameters) and not families_module.within_reach(parameters)
+        with pytest.raises(EngineError):
+            families_module.families_build(parameters)
+    # A wheel of the kind with more lines and draws than may be worked through is left alone.
+    monkeypatch.setattr(families_module, "WORK_LIMIT", 1000)
+    assert families_module.fits((16, 6, 6, 8)) and not families_module.within_reach((16, 6, 6, 8))
+    with pytest.raises(EngineError):
+        families_module.families_build((16, 6, 6, 8))
+
+
+def test_families_from_the_command_line(tmp_path, capsys):
+    results = str(tmp_path / "results")
+    assert cli.main(["14", "5", "5", "7", "--families", "--no-report", "--results", results]) == 0
+    saved = cli.saved_wheel_path(results, (14, 5, 7, 5))
+    wheel = cli.load_saved_wheel(saved, 14, 5)[0]
+    assert count_uncovered(14, 5, 5, 7, wheel) == 0
+    built, power = families_module.families_build((14, 5, 5, 7))
+    assert wheel == built
+    record = f"built from whole families of lines round a ring, the lonely draws first (power {power:g})"
+    assert record in open(saved).read()
+    assert "Build from families of lines" in capsys.readouterr().out
+    # A wheel of another kind is built with full search, and says so.
+    assert cli.main(["10", "5", "3", "4", "--families", "--no-report", "--results", results]) == 0
+    assert "Building with full search" in capsys.readouterr().out
+
+
+def test_auto_tries_the_families_build_once_for_a_wheel_it_is_for(tmp_path, capsys):
+    results = str(tmp_path / "results")
+    arguments = ["11", "4", "4", "6", "--auto", "--symmetric-seconds", "0.5", "--optimise-seconds", "0.2",
+                 "--optimise-attempts", "1", "--weighted-effort", "0.0001", "--swap-effort", "0.0001",
+                 "--no-report", "--results", results]
+    assert cli.main(arguments) == 0
+    out = capsys.readouterr().out
+    families = len(families_module.families_build((11, 4, 4, 6))[0])
+    assert "and the one from families of lines (--families)" in out
+    assert f"build from families of lines: {families} lines" in out
+    saved = cli.saved_wheel_path(results, (11, 4, 6, 4))
+    wheel = cli.load_saved_wheel(saved, 11, 4)[0]
+    assert count_uncovered(11, 4, 4, 6, wheel) == 0 and len(wheel) <= families
+    assert f"whole families of lines round a ring, the lonely draws first (power 0) gave {families} lines" in open(saved).read()
+    # It is on the wheel's record, and gives the same wheel every time: not built again.
+    assert cli.main(arguments) == 0
+    assert "now building from families of lines" not in capsys.readouterr().out
 
 
 def test_a_layout_with_too_many_coverings_to_count_is_passed_over_at_once(monkeypatch):
@@ -1741,3 +2071,200 @@ def test_a_new_build_is_separate_lines_where_no_wheel_can_be_smaller(tmp_path, c
     path = cli.saved_wheel_path(results, (12, 4, 8, 2))
     assert path.endswith("=2.txt")
     assert cli.load_saved_wheel(path, 12, 4)[0] == [(0, 1, 2, 3), (4, 5, 6, 7)]
+
+
+# --- wheels made from smaller wheels (compose) ---------------------------------
+
+
+def _every_draw_is_covered(lines, number_range, picked, guarantee):
+    held = [set(int(number) for number in line) for line in lines]
+    return all(
+        any(len(line.intersection(draw)) >= guarantee for line in held)
+        for draw in itertools.combinations(range(number_range), picked)
+    )
+
+
+@pytest.mark.parametrize("wheel", [(12, 5, 6, 4), (14, 6, 7, 5), (16, 5, 8, 4), (15, 5, 7, 3)])
+def test_wheels_made_from_smaller_wheels_are_complete(wheel):
+    # Every wheel in the plan, not only the one asked for, is checked draw by draw.
+    plan = compose_module.Plan(wheel)
+    number_range, line_length, picked, guarantee = wheel
+    checked = 0
+    for s in range(2, number_range + 1):
+        for a in range(1, min(line_length, s) + 1):
+            for j in range(1, min(a, picked, guarantee) + 1):
+                if picked > s or comb(s, picked) > 20000 or plan.sizes[s][a, picked, j] > 500:
+                    continue
+                lines = plan.lines((s, a, picked, j))
+                assert lines.shape == (plan.lines_of((s, a, picked, j)), a)
+                assert lines.max() < s and (np.diff(lines.astype(int), axis=1) > 0).all()
+                assert _every_draw_is_covered(lines, s, picked, j)
+                checked += 1
+    assert checked > 20
+
+
+def test_a_saved_wheel_is_used_where_it_is_smaller(tmp_path):
+    results = str(tmp_path)
+    without = compose_module.Plan((16, 5, 8, 4)).lines_of()
+    # 8/5/3/4 from the engine: smaller than the same wheel made from pairs.
+    assert cli.main(["8", "5", "3", "4", "--results", results, "--no-report"]) == 0
+    saved = compose_module.saved_wheels(results)
+    assert list(saved) == [(8, 5, 4, 3)]
+    plan = compose_module.Plan((16, 5, 8, 4), saved)
+    assert plan.lines_of((8, 5, 4, 3)) == saved[(8, 5, 4, 3)][0]
+    assert plan.made_from((8, 5, 4, 3)) == ("saved", saved[(8, 5, 4, 3)][1])
+    assert plan.lines_of() <= without
+    assert _every_draw_is_covered(plan.lines((16, 5, 8, 4)), 16, 8, 4)
+
+
+def test_reference_wheels_can_be_left_out_and_the_wheel_itself_is_never_a_part(tmp_path, capsys):
+    results = tmp_path / "results"
+    reference = results / "reference"
+    reference.mkdir(parents=True)
+    # One line holding all eight numbers: a reference wheel for 8/5/3/4 no build would give.
+    rows = "01 02 03 04 05" + chr(10) + "04 05 06 07 08" + chr(10)
+    (reference / "08,05,03,04=2.txt").write_text(rows)
+    with_reference = compose_module.saved_wheels(str(results))
+    assert with_reference[(8, 5, 4, 3)][0] == 2
+    assert compose_module.saved_wheels(str(results), reference=False) == {}
+    # The wheel asked for is made from smaller wheels even when it is saved itself.
+    (results / "16,05,04,08=1.txt").write_text("01 02 03 04 05" + chr(10))
+    assert compose_module.main(["16", "5", "4", "8", "--plan", "--no-reference", "--results", str(results)]) == 0
+    printed = capsys.readouterr().out
+    assert "0 saved wheels" in printed and "16/5/4/8 from smaller wheels: 1 lines" not in printed
+    assert compose_module.main(["16", "5", "4", "8", "--plan", "--results", str(results)]) == 0
+    assert "1 saved wheels" in capsys.readouterr().out
+
+
+def test_one_more_number_is_the_lowest_not_held():
+    lines = np.array([[0, 1, 2], [0, 2, 5], [1, 2, 3]], dtype=np.uint8)
+    assert compose_module._with_one_more(lines).tolist() == [[0, 1, 2, 3], [0, 1, 2, 5], [0, 1, 2, 3]]
+
+
+def test_compose_saves_a_wheel_the_program_reads(tmp_path, capsys):
+    results = str(tmp_path)
+    assert compose_module.main(["20", "6", "4", "8", "--plan", "--results", results]) == 0
+    assert os.listdir(results) == [] and "from smaller wheels" in capsys.readouterr().out
+    assert compose_module.main(["20", "6", "4", "8", "--results", results]) == 0
+    path = cli.saved_wheel_path(results, (20, 6, 8, 4))
+    tickets = cli.load_saved_wheel(path, 20, 6)[0]
+    assert path.endswith(f"={len(tickets)}.txt")
+    assert cli.cover_after_each_line((20, 6, 4, 8), tickets)[-1] == 100.0
+    with open(path) as file:
+        assert "Made from smaller wheels" in file.read()
+
+
+def test_compose_adds_a_coverage_report_when_asked(tmp_path, capsys):
+    results = str(tmp_path)
+    assert compose_module.main(["20", "6", "4", "8", "--results", results, "--report"]) == 0
+    assert "Report added to" in capsys.readouterr().out
+    with open(cli.saved_wheel_path(results, (20, 6, 8, 4))) as file:
+        text = file.read()
+    assert "Made from smaller wheels" in text and report_module.REPORT_MARKER in text
+    row = next(row for row in text.splitlines() if row.startswith("4 if 8"))
+    assert row.split("|")[3].strip() == "100.00"
+
+
+def test_report_counts_the_same_with_and_without_the_compiled_loop(monkeypatch):
+    wheel = (12, 6, 8, 6)
+    tickets = [tuple(range(start, start + 6)) for start in range(7)] + [(0, 2, 4, 6, 8, 10)]
+    compiled = report_module.build_report(*wheel, tickets)
+
+    class NoKernel:
+        available = False
+
+    monkeypatch.setattr(report_module, "kernel", NoKernel)
+    assert report_module.build_report(*wheel, tickets) == compiled
+
+
+def test_results_file_records_the_commands_that_made_the_wheel(tmp_path, capsys):
+    results = str(tmp_path)
+    assert cli.main(["9", "4", "4", "6", "--results", results, "--no-report"]) == 0
+    path = cli.saved_wheel_path(results, (9, 4, 6, 4))
+    first = f"[{unimatrix_zero.__version__}] python -m unimatrix_zero 9 4 4 6 --no-report"
+    with open(path) as file:
+        assert report_module.saved_commands(file.read()) == [first]
+    # A later run on the saved wheel adds its command; the runs are still read apart.
+    assert cli.main(["9", "4", "4", "6", f"--results={results}", "--weighted", "--no-report"]) == 0
+    path = cli.saved_wheel_path(results, (9, 4, 6, 4))
+    second = f"[{unimatrix_zero.__version__}] python -m unimatrix_zero 9 4 4 6 --weighted --no-report"
+    with open(path) as file:
+        assert report_module.saved_commands(file.read()) == [first, second]
+    runs = cli.load_saved_wheel(path, 9, 4)[2]
+    assert runs and not any("python -m" in run for run in runs)
+    # --report joins the record once, and the report follows it.
+    for _ in range(2):
+        assert cli.main(["9", "4", "4", "6", "--results", results, "--report"]) == 0
+    third = f"[{unimatrix_zero.__version__}] python -m unimatrix_zero 9 4 4 6 --report"
+    with open(path) as file:
+        text = file.read()
+    assert report_module.saved_commands(text) == [first, second, third]
+    assert text.index(report_module.COMMANDS_HEADING) < text.index(report_module.REPORT_MARKER)
+    assert cli.load_saved_wheel(path, 9, 4)[2] == runs
+
+
+def test_compose_records_the_commands_of_the_wheels_it_draws_on(tmp_path, capsys):
+    results = str(tmp_path)
+    version = unimatrix_zero.__version__
+    # 9/5/3/4 is made from the saved 8/5/3/4 and wheels simple enough to write down.
+    assert cli.main(["8", "5", "3", "4", "--results", results, "--no-report"]) == 0
+    built = f"[{version}] python -m unimatrix_zero 8 5 3 4 --no-report"
+    composed = f"[{version}] python -m unimatrix_zero.compose 9 5 3 4"
+    saved = compose_module.saved_wheels(results)
+    part = saved[(8, 5, 4, 3)][1]
+    plan = compose_module.Plan((9, 5, 4, 3), saved)
+    assert plan.saved_used() == [part]
+    assert compose_module.commands_behind(plan, composed) == [built, composed]
+    assert compose_module.main(["9", "5", "3", "4", "--results", results]) == 0
+    with open(cli.saved_wheel_path(results, (9, 5, 4, 3))) as file:
+        text = file.read()
+    assert report_module.saved_commands(text) == [built, composed]
+    assert text.index("Made from smaller wheels") < text.index(report_module.COMMANDS_HEADING)
+    # A saved wheel with no record of its own is named instead.
+    with open(part) as file:
+        bare = file.read().partition(report_module.COMMANDS_HEADING)[0]
+    with open(part, "w") as file:
+        file.write(bare)
+    assert compose_module.commands_behind(plan, composed) == [
+        f"[?] no command is recorded in {os.path.basename(part)}", composed,
+    ]
+
+
+def test_parts_builds_the_smaller_wheels_and_puts_the_wheel_together(tmp_path, capsys):
+    results = str(tmp_path)
+    without = compose_module.Plan((16, 5, 8, 4)).lines_of()
+    arguments = ["16", "5", "4", "8", "--parts", "--symmetric-seconds", "10", "--no-report", "--results", results]
+    assert cli.main(arguments) == 0
+    said = capsys.readouterr().out
+    assert "Building the smaller wheel" in said and "From smaller wheels:" in said
+    path = cli.saved_wheel_path(results, (16, 5, 8, 4))
+    tickets, _, runs, _ = cli.load_saved_wheel(path, 16, 5)
+    assert len(tickets) <= without and count_uncovered(16, 5, 4, 8, tickets) == 0
+    assert runs[0].startswith("made from smaller wheels")
+    # The smaller wheels it built are saved beside it, each with its own command.
+    parts = [name for name in os.listdir(results) if not name.startswith("16,")]
+    assert parts
+    with open(os.path.join(results, parts[0])) as file:
+        assert "--symmetric --weighted --symmetric-seconds 1 " in report_module.saved_commands(file.read())[0]
+    with pytest.raises(SystemExit):
+        cli.main(["16", "5", "4", "8", "--parts", "--symmetric", "--results", results])
+
+
+def test_a_wheel_far_too_large_to_search_is_planned():
+    # 3.4e13 draws; planned without looking at one of them.
+    plan = compose_module.Plan((60, 6, 12, 5))
+    assert compose_module.lowest_lines((60, 6, 12, 5)) <= plan.lines_of() < comb(60, 6)
+    assert plan.describe()[0].startswith("Numbers 1 to")
+
+
+def test_the_plan_can_guess_at_wheels_not_yet_built(tmp_path, capsys):
+    plain = compose_module.Plan((30, 6, 10, 5))
+    hoped = compose_module.Plan((30, 6, 10, 5), guess=True)
+    assert hoped.guessed and hoped.lines_of() < plain.lines_of()
+    used = hoped.worth_building()
+    assert used and all(hoped.made_from(part)[0] == "to build" for _, part, _ in used)
+    # A guessed wheel has no lines to give.
+    with pytest.raises(compose_module.ComposeError):
+        hoped.lines((30, 6, 10, 5))
+    assert compose_module.main(["30", "6", "5", "10", "--plan", "--results", str(tmp_path)]) == 0
+    assert "(a guess)" in capsys.readouterr().out and os.listdir(str(tmp_path)) == []

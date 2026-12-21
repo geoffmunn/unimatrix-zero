@@ -21,21 +21,30 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import sys
 import threading
 import time
+from math import comb
 from typing import Optional, Sequence
 
 from . import __version__
 from .cover import CoverError, Ticket, parse_cover_text
-from .engine import CoverageEngine, EngineError, separate_lines, validate_parameters
+from .engine import CoverageEngine, EngineError, minimum_lines, separate_lines, validate_parameters
 from .anneal import FAILURES_ALLOWED, shrink
 from .generator import GenerateOptions, generate
 from . import symmetric as symmetric_module
 from .swap import swap_search
+from .weighted import weighted_search
+from .coded import coded_build, fits as coded_fits
+from .families import families_build, fits as families_fits, within_reach as families_within_reach
+from .lonely import LONELY_POWER, fits as lonely_fits, lonely_build
 from .symmetric import (
     SEED, STAGE_SECONDS, has_complement, polish_wheel, rebuild_wheel, symmetric_build, symmetric_core,
 )
-from .report import REPORT_MARKER, attach_report, build_report, format_report, read_result, shown_percent
+from .report import (
+    COMMANDS_HEADING, REPORT_MARKER, attach_report, build_report, command_line, commands_section,
+    format_report, read_result, saved_commands, shown_percent,
+)
 
 RESULTS_DIRECTORY = "results"
 # Seconds between progress messages while a wheel is being built, and
@@ -122,11 +131,13 @@ def format_result(
     tickets: Sequence[Ticket],
     seconds: float,
     runs: Sequence[str] = (),
+    commands: Sequence[str] = (),
 ) -> str:
     """The text of a results file for the given wheel.
 
     `runs` describes each optimise run the wheel has had (see describe_run);
-    they are listed below the time taken.
+    they are listed below the time taken.  `commands` are the commands that
+    made the wheel, as typed (see report.command_line), listed below the runs.
     """
     percentages = cover_after_each_line((number_range, line_length, guarantee, picked), tickets)
     rows = [
@@ -148,6 +159,7 @@ def format_result(
     if runs:
         footer.append(RUNS_HEADING)
         footer.extend(f"  {number}: {run}" for number, run in enumerate(runs, start=1))
+    footer.extend(commands_section(commands))
     return "\n".join(header + rows + footer)
 
 
@@ -199,7 +211,7 @@ def load_saved_wheel(
     ):
         raise CoverError(f"it does not hold a wheel of {line_length}-number lines from 1 to {number_range}")
     taken = re.search(r"^Time taken: (.*)$", wheel_text, re.MULTILINE)
-    runs = _RUN_ROW.findall(wheel_text.partition(RUNS_HEADING)[2])
+    runs = _RUN_ROW.findall(wheel_text.partition(RUNS_HEADING)[2].partition(COMMANDS_HEADING)[0])
     report = text[len(wheel_text):] if REPORT_MARKER in text else ""
     return tickets, parse_duration(taken.group(1)) if taken else 0.0, runs, report
 
@@ -342,10 +354,13 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
     parser.add_argument(
         "--auto", action="store_true",
         help="choose the steps from what is there, and run them one after another, keeping "
-        "the smallest wheel: a wheel already saved is made smaller with --optimise and then "
-        "--swap; if a smaller reference wheel is in the reference directory, that is started "
+        "the smallest wheel: a wheel already saved is made smaller with --optimise, then "
+        "--weighted and then --swap; if a smaller reference wheel is in the reference directory, that is started "
         "from instead (--reference); and with neither, the wheel is built with --symmetric "
-        "first. The run says which it chose. The other options still set how long each "
+        "first. Whichever it starts from, the wheel is put together from smaller wheels as "
+        "well (--parts), and where --lonely or --families applies and is not yet on the "
+        "wheel's record, built that way too, and the smallest is "
+        "kept. The run says which it chose. The other options still set how long each "
         "step may take",
     )
     parser.add_argument(
@@ -391,6 +406,23 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
         "at the heats worked out from the wheel (which the run prints)",
     )
     parser.add_argument(
+        "--weighted", action="store_true",
+        help="after building the wheel (and after --optimise, if both are given, and before "
+        "--swap), try to make it smaller with the weighted searches: the line that is needed "
+        "least - the search keeps count of the draws only each line covers - goes, and the "
+        "line that covers the most among the lines through an uncovered draw comes in; a draw "
+        "that stays uncovered weighs more at every step. Several searches run side by side "
+        "and the smallest wheel is kept. Quick where it works at all (20/10/8/11: 83 lines to "
+        "68 in seconds). If the wheel is already saved, that wheel is made smaller. The same "
+        "--seed gives the same wheel every time; Ctrl+C stops and saves the smallest wheel "
+        "found so far",
+    )
+    parser.add_argument(
+        "--weighted-effort", type=float, default=1.0, dest="weighted_effort", metavar="AMOUNT",
+        help="with --weighted: how much work each search may do. The work is counted, not "
+        "timed, and a search that stops finding anything stops early (default: %(default)g)",
+    )
+    parser.add_argument(
         "--symmetric", action="store_true",
         help="build the wheel twice and keep the smaller: by way of a symmetric wheel, and "
         "with full search as usual. For the symmetric build the numbers are laid out in "
@@ -401,6 +433,47 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
         "polished in complement pairs instead of being built again",
     )
     parser.add_argument(
+        "--coded", action="store_true",
+        help="build the wheel in blocks of four from coded pairs, for wheels where a line "
+        "has to be among the numbers drawn (Guarantee equal to Line length), Range is a "
+        "whole number of blocks of four and a line takes two numbers from every block but "
+        "one (24/10/10/16). Lines of whole blocks and two more numbers come first, then "
+        "lines of one pair from each block, the pairs settled by a code, and the rest is "
+        "finished off greedily. Far smaller than full search where it applies. The same "
+        "--seed gives the same wheel every time",
+    )
+    parser.add_argument(
+        "--lonely", action="store_true",
+        help="build the wheel by full search with the lonely draws weighted up, for wheels "
+        "where Line length equals Picked and Guarantee is smaller (22/10/8/10): a draw not "
+        "yet covered counts for more the fewer uncovered draws there are around it, so the "
+        "draws that would be left scattered at the end are covered on the way. A few lines "
+        "in a hundred fewer than full search, and several times as long. Nothing in it is "
+        "random",
+    )
+    parser.add_argument(
+        "--families", action="store_true",
+        help="build the wheel a family of lines at a time, for wheels where a line has to be "
+        "among the numbers drawn (Guarantee equal to Line length) and a Range of 31 at most, "
+        "however many draws there are (30/10/10/15). The numbers are laid out as a ring of "
+        "the largest prime the Range holds; lines that turn and multiply into one another "
+        "round the ring are a family, and whole families are taken, those that cover the "
+        "lonely draws first. The wheel is built with several weightings and the smallest "
+        "kept. Nothing in it is random",
+    )
+    parser.add_argument(
+        "--lonely-power", type=float, default=LONELY_POWER, dest="lonely_power", metavar="POWER",
+        help="with --lonely: how steeply a draw's weight rises as the uncovered draws around "
+        "it get fewer (weight = count ** -POWER). 0 is plain full search; 1.5 to 2 has given "
+        "the smallest wheels (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--coded-tries", type=int, default=1, dest="coded_tries", metavar="COUNT",
+        help="with --coded: build this many wheels, from the seeds --seed, --seed + 1 and so "
+        "on, and keep the smallest. The size depends a good deal on the seed (24/10/10/16: "
+        "593 to 670 lines); the tries run side by side (default: %(default)d)",
+    )
+    parser.add_argument(
         "--symmetric-seconds", type=float, default=STAGE_SECONDS, dest="symmetric_seconds",
         metavar="SECONDS",
         help="with --symmetric: how long each stage, and each round of polishing, may "
@@ -408,7 +481,7 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--seed", type=int, default=SEED, metavar="NUMBER",
-        help="with --symmetric and --swap: the seed of its random choices. The same seed gives the same "
+        help="with --symmetric, --coded, --swap and --weighted: the seed of its random choices. The same seed gives the same "
         "wheel every time, on a faster or slower machine too; another seed gives another "
         "wheel, a few lines smaller or larger (default: %(default)d)",
     )
@@ -428,6 +501,18 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
         "one fewer of each, to whose lines the highest number is added. The first covers "
         "every draw without the highest number and the second every draw with it. Follow "
         "with --optimise, which usually finds a good deal to take out of a joined wheel",
+    )
+    parser.add_argument(
+        "--parts", action="store_true",
+        help="build the wheel from smaller wheels on separate groups of its numbers: the "
+        "split that gives the fewest lines is planned (see python -m unimatrix_zero.compose), "
+        "the smaller wheels that carry most of its lines are built first with --symmetric "
+        "and --weighted and saved, and the wheel is put together from them. Far smaller "
+        "than a direct build where the wheel splits well (30/6/6/14: 919 lines from "
+        "14/6/6/7 and 16/6/6/8, against about 1500), and complete by the way it is put "
+        "together. --symmetric-seconds, divided by ten, sets how long each stage of a "
+        "smaller wheel's build may take. --auto does this as well as its direct build "
+        "and keeps the smaller",
     )
     parser.add_argument(
         "--reference", action="store_true",
@@ -480,15 +565,25 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
         parser.error("--optimise-attempts must be at least 1.")
     if options.symmetric_seconds <= 0:
         parser.error("--symmetric-seconds must be more than 0.")
-    if options.join + options.symmetric + options.reference > 1:
-        parser.error("--join, --symmetric and --reference are three ways to come by a wheel; give one.")
+    if options.coded_tries < 1:
+        parser.error("--coded-tries must be at least 1.")
+    if options.lonely_power < 0:
+        parser.error("--lonely-power cannot be negative.")
+    if (options.join + options.symmetric + options.reference + options.coded + options.lonely
+            + options.parts + options.families > 1):
+        parser.error("--join, --symmetric, --reference, --coded, --lonely, --parts and --families "
+                     "are seven ways to come by a wheel; give one.")
     if options.symmetric_pairs <= 0:
         parser.error("--symmetric-pairs must be more than 0.")
     return options
 
 
-def _report_saved_wheel(path: Optional[str], directory: str, wheel: tuple[int, int, int, int]) -> int:
-    """Add a coverage report to the results file at path; returns the exit code."""
+def _report_saved_wheel(
+    path: Optional[str], directory: str, wheel: tuple[int, int, int, int], command: str = "",
+) -> int:
+    """Add a coverage report to the results file at path; returns the exit
+    code.  The command, if one is given, is added to the file's record of
+    commands."""
     if path is None:
         print(f"No wheel for these numbers is saved in {directory}; build the wheel first.")
         return 1
@@ -502,6 +597,14 @@ def _report_saved_wheel(path: Optional[str], directory: str, wheel: tuple[int, i
         print(f"{path} does not hold a wheel of {line_length}-number lines from 1 to {number_range}.")
         return 1
     report = build_report(*wheel, tickets)
+    if command and read_result(text)[1]:
+        # The record of commands is the end of the text; this one joins it.
+        # (A file of bare lines of numbers is left as bare lines.)
+        recorded = saved_commands(text)
+        text = text.partition("\n" + COMMANDS_HEADING)[0].rstrip("\n")
+        if recorded[-1:] != [command]:
+            recorded.append(command)
+        text = "\n".join([text, *commands_section(recorded)])
     with open(path, "w") as file:
         file.write(attach_report(text, report))
     print(format_report(report))
@@ -519,28 +622,132 @@ def _counted_lines(count: int) -> str:
     return "One line" if count == 1 else f"{count} lines"
 
 
+# How a lonely-draws-first build is named on a wheel's record of runs.
+LONELY_RUN = "full search with the lonely draws weighted up"
+# How a build from families of lines is named on a wheel's record of runs.
+FAMILIES_RUN = "whole families of lines round a ring, the lonely draws first"
+
+
+# --parts: a smaller wheel is built first if at least this share of the lines
+# pass through it, and it has no more draws or possible lines than this; so
+# many of them at most, in so many rounds (the plan is made again after each).
+PARTS_SHARE = 0.15
+PARTS_DRAWS = 3_000_000
+PARTS_MOST = 4
+PARTS_ROUNDS = 2
+# A wheel is put together only if it comes to no more lines than this.
+PARTS_LINES = 500_000
+
+
+def parts_build(
+    wheel: tuple[int, int, int, int], options: argparse.Namespace
+) -> Optional[tuple[list[Ticket], str]]:
+    """The wheel put together from smaller wheels on separate groups of its
+    numbers (see compose.py): its lines, and a note of what it is made from.
+    The smaller wheels that carry most of the lines are built first, with the
+    symmetric build and the weighted searches, and saved in the results
+    directory; only wheels this program built are drawn on.  None if there is
+    no way to make the wheel like this, or it would be too large."""
+    # Imported here: compose draws on this module for the report.
+    from . import compose
+
+    def planned() -> Optional[compose.Plan]:
+        saved = compose.saved_wheels(options.results, reference=False)
+        # The wheel itself, if it is saved, is not a smaller wheel to make it from.
+        saved.pop(wheel, None)
+        try:
+            return compose.Plan(wheel, saved)
+        except compose.ComposeError:
+            return None
+
+    seconds = max(1.0, options.symmetric_seconds / 10)
+    plan = planned()
+    for _ in range(PARTS_ROUNDS):
+        if plan is None:
+            return None
+        worth = [
+            part for share, part, _ in plan.worth_building()
+            if share >= PARTS_SHARE and comb(part[0], part[2]) <= PARTS_DRAWS
+            and comb(part[0], part[1]) <= PARTS_DRAWS
+        ][:PARTS_MOST]
+        if not worth:
+            break
+        for number_range, line_length, picked, guarantee in worth:
+            print(f"Building the smaller wheel {number_range}/{line_length}/{guarantee}/{picked}",
+                  flush=True)
+            try:
+                main([
+                    str(number_range), str(line_length), str(guarantee), str(picked),
+                    "--symmetric", "--weighted", "--symmetric-seconds", f"{seconds:g}",
+                    "--seed", str(options.seed), "--no-report", "--results", options.results,
+                ])
+            except SystemExit:
+                # Not a wheel the program builds directly: the plan does without it.
+                print("It cannot be built directly; left as it was planned.", flush=True)
+        plan = planned()
+    if plan is None:
+        return None
+    try:
+        if plan.lines_of() > PARTS_LINES or plan.made_from(wheel)[0] == "saved":
+            return None
+        lines = plan.lines(wheel)
+    except compose.ComposeError:
+        return None
+    for row in plan.describe():
+        print("  " + row, flush=True)
+    note = "made from smaller wheels (range/line length/guarantee/picked): " + "; ".join(plan.describe())
+    return [tuple(int(number) for number in line) for line in lines], note
+
+
 def main(arguments: Optional[Sequence[str]] = None) -> int:
     options = _parse(arguments)
+    # Every line is written as it is printed, to a log file as to a terminal
+    # (nohup ... > output.log), so a long build can be followed.
+    line_buffered = getattr(sys.stdout, "reconfigure", None)
+    if line_buffered is not None:
+        line_buffered(line_buffering=True)
     wheel = (options.range, options.line_length, options.picked, options.guarantee)
     # The smallest wheel saved for these numbers, if any (see saved_wheel_path).
     path = saved_wheel_path(options.results, wheel)
+    # The command as typed, for the record in the results file.
+    command = command_line("python -m unimatrix_zero", sys.argv[1:] if arguments is None else arguments)
     if options.report:
-        return _report_saved_wheel(path, options.results, wheel)
+        return _report_saved_wheel(path, options.results, wheel, command)
     saved = path is not None and not options.overwrite
+    # With --auto, unless a way to come by the wheel was asked for: the wheel is
+    # put together from smaller wheels as well, whatever it starts from.
+    auto_parts = False
     if options.auto:
         # --auto: the steps follow from what is saved (see the help text).
-        options.optimise = options.swap = True
-        if options.join or options.symmetric or options.reference:
+        options.optimise = options.weighted = options.swap = True
+        if (options.join or options.symmetric or options.reference or options.coded
+                or options.lonely or options.parts or options.families):
             start = "as asked"
-        elif saved_wheel_path(os.path.join(options.results, REFERENCE_DIRECTORY), wheel) is not None:
-            options.reference = True
-            start = "a reference wheel is there: --reference"
-        elif saved:
-            start = "a wheel is already saved: it is made smaller"
         else:
-            options.symmetric = True
-            start = "nothing is saved: a new build with --symmetric"
-        print(f"Auto: {start}; then --optimise, then --swap.", flush=True)
+            auto_parts = True
+            if saved_wheel_path(os.path.join(options.results, REFERENCE_DIRECTORY), wheel) is not None:
+                options.reference = True
+                start = "a reference wheel is there: --reference"
+            elif saved:
+                start = "a wheel is already saved: it is made smaller"
+            elif not options.restart and any(
+                os.path.isfile(name)
+                for name in (checkpoint_path(options.results, wheel), earlier_checkpoint_path(options.results, wheel))
+            ):
+                start = "an unfinished build is saved: it is continued"
+            elif coded_fits((options.range, options.line_length, options.guarantee, options.picked)):
+                options.coded = True
+                start = "nothing is saved, and the wheel has the shape for it: a new build with --coded"
+            else:
+                options.symmetric = True
+                start = "nothing is saved: a new build with --symmetric"
+            start += ", and the wheel from smaller wheels (--parts)"
+            if lonely_fits((options.range, options.line_length, options.guarantee, options.picked)):
+                start += " and the one with the lonely draws first (--lonely)"
+            if families_within_reach((options.range, options.line_length, options.guarantee, options.picked)):
+                start += " and the one from families of lines (--families)"
+            start += ", keeping the smallest"
+        print(f"Auto: {start}; then --optimise, then --weighted, then --swap.", flush=True)
     # --reference: a wheel from the reference directory stands in for a build,
     # unless a wheel at least as small is already saved.
     reference: list[Ticket] = []
@@ -568,8 +775,8 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     parameters = (options.range, options.line_length, options.guarantee, options.picked)
     # A saved wheel can be polished only where the complement is a symmetry.
     polishing = saved and options.symmetric and has_complement(parameters)
-    if saved and not (options.optimise or options.swap or polishing):
-        print(f"{path} already exists; use --optimise or --swap to make that wheel smaller, "
+    if saved and not (options.optimise or options.swap or options.weighted or polishing):
+        print(f"{path} already exists; use --optimise, --weighted or --swap to make that wheel smaller, "
               "or --overwrite to build it again.")
         return 1
     tickets: list[Ticket] = []
@@ -578,6 +785,8 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     earlier_partial = earlier_checkpoint_path(options.results, wheel)
     lines_saved = 0
     runs: list[str] = []
+    # The commands that made the saved wheel, then this one.
+    commands: list[str] = []
     saved_report = ""
     if saved:
         try:
@@ -588,6 +797,8 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
             print(f"Cannot make {path} smaller: {error}. Use --overwrite to build it again.")
             return 1
         lines_saved = len(tickets)
+        with open(path) as file:
+            commands = saved_commands(file.read())
         print(f"Starting from the {lines_saved} lines saved in {path}")
     # An unfinished build, or a smaller wheel from an optimise run that was cut short.
     unfinished = next((name for name in (partial, earlier_partial) if os.path.isfile(name)), None)
@@ -605,6 +816,11 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         runs.append(f"started from the {len(reference)} lines of the reference wheel {reference_path}")
         print(f"Starting from the {len(reference)} lines of the reference wheel {reference_path}")
     progress = _Progress(tickets, partial, seconds_before)
+
+    def smallest() -> bool:
+        """Whether the wheel so far has as few lines as any wheel can have."""
+        return bool(tickets) and len(tickets) <= minimum_lines(*parameters)
+
     # A new build is over at once where lines with no number in common make a
     # complete wheel that no wheel can be smaller than (see separate_lines).
     proven = None
@@ -612,7 +828,8 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         proven = separate_lines(*parameters)
     if proven is not None:
         tickets[:] = proven
-        options.symmetric = options.optimise = options.swap = False
+        options.symmetric = options.coded = options.lonely = options.parts = options.families = False
+        options.optimise = options.swap = options.weighted = auto_parts = False
         print(f"{_counted_lines(len(tickets))} with no number in common: a complete wheel, "
               "and no wheel can have fewer lines.", flush=True)
     try:
@@ -667,6 +884,61 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                 return 1
             progress.save()
             print(f"Joined: {len(tickets)} lines", flush=True)
+        elif options.coded and (saved or continued):
+            print("--coded only applies to a new build; carrying on from the saved lines.")
+        elif options.coded:
+            # Built in blocks of four from coded pairs (see coded.py): complete as it comes.
+            try:
+                tickets[:] = coded_build(
+                    parameters, options.seed, note=lambda text: print(text, flush=True),
+                    tries=options.coded_tries,
+                )
+            except EngineError as error:
+                print(f"{error} Building with full search.", flush=True)
+            else:
+                progress.save()
+                tries = "1 try" if options.coded_tries == 1 else f"{options.coded_tries} tries"
+                runs.append(f"built in blocks of four from coded pairs, {tries} from seed {options.seed}")
+                print(f"Coded build: {len(tickets)} lines", flush=True)
+        elif options.lonely and (saved or continued):
+            print("--lonely only applies to a new build; carrying on from the saved lines.")
+        elif options.lonely:
+            # Full search with the lonely draws weighted up (see lonely.py): complete as it comes.
+            try:
+                tickets[:] = lonely_build(
+                    parameters, note=lambda text: print(text, flush=True), power=options.lonely_power,
+                )
+            except EngineError as error:
+                print(f"{error} Building with full search.", flush=True)
+            else:
+                progress.save()
+                runs.append(f"built by {LONELY_RUN} (power {options.lonely_power:g})")
+                print(f"Lonely-draws-first build: {len(tickets)} lines", flush=True)
+        elif options.families and (saved or continued):
+            print("--families only applies to a new build; carrying on from the saved lines.")
+        elif options.families:
+            # Whole families of lines round a ring (see families.py): complete as it comes.
+            try:
+                tickets[:], power = families_build(parameters, note=lambda text: print(text, flush=True))
+            except EngineError as error:
+                print(f"{error} Building with full search.", flush=True)
+            else:
+                progress.save()
+                runs.append(f"built from {FAMILIES_RUN} (power {power:g})")
+                print(f"Build from families of lines: {len(tickets)} lines", flush=True)
+        elif options.parts and (saved or continued):
+            print("--parts only applies to a new build; carrying on from the saved lines.")
+        elif options.parts:
+            # Put together from smaller wheels (see parts_build): complete as it comes.
+            made = parts_build(wheel, options)
+            if made is None:
+                print("No way to make this wheel from smaller wheels; building with full search.",
+                      flush=True)
+            else:
+                tickets[:] = made[0]
+                progress.save()
+                runs.append(made[1])
+                print(f"From smaller wheels: {len(tickets)} lines", flush=True)
         elif options.symmetric and (saved or continued):
             print("--symmetric only applies to a new build; carrying on from the saved lines.")
         elif options.symmetric:
@@ -686,26 +958,90 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
             except EngineError as error:
                 print(f"{error} Building with full search only.", flush=True)
             else:
-                # Neither build is reliably the smaller, so full search runs as well.
+                # Neither build is reliably the smaller, so full search runs as well -
+                # unless no wheel can be smaller than the symmetric one.
                 # Until it has finished, the symmetric wheel is the one saved.
-                print(f"Symmetric build: {len(tickets)} lines; now building with full search",
-                      flush=True)
                 full: list[Ticket] = []
-                generate(
-                    parameters, full, [], GenerateOptions(),
-                    _Progress(full, partial, progress.seconds, saves=False).emit, lambda: False,
-                )
-                smaller = "full search" if len(full) < len(tickets) else "symmetric"
-                print(f"Symmetric build: {len(tickets)} lines; full search: {len(full)} lines; "
-                      f"keeping the {smaller} wheel", flush=True)
-                if len(full) < len(tickets):
+                if not smallest():
+                    print(f"Symmetric build: {len(tickets)} lines; now building with full search",
+                          flush=True)
+                    generate(
+                        parameters, full, [], GenerateOptions(),
+                        _Progress(full, partial, progress.seconds, saves=False).emit, lambda: False,
+                    )
+                    smaller = "full search" if len(full) < len(tickets) else "symmetric"
+                    print(f"Symmetric build: {len(tickets)} lines; full search: {len(full)} lines; "
+                          f"keeping the {smaller} wheel", flush=True)
+                if full and len(full) < len(tickets):
                     tickets[:] = full
                 progress.save()
         if proven is None and (continued or not saved):
+            if tickets:
+                # Nothing more is printed until this is done: minutes, for a large wheel.
+                print(f"Working out what the {len(tickets)} lines cover", flush=True)
             generate(
                 parameters, tickets, [False] * len(tickets), GenerateOptions(),
                 progress.emit, lambda: False,
             )
+        if auto_parts and proven is None and not smallest():
+            # --auto: the wheel from smaller wheels is kept if it is the smaller,
+            # whether the other was built just now, saved, continued or a reference.
+            direct = "direct build" if not (saved or continued or reference) else "wheel so far"
+            print(f"{direct.capitalize()}: {len(tickets)} lines; now building from smaller wheels", flush=True)
+            made = parts_build(wheel, options)
+            if made is None:
+                print("No way to make this wheel from smaller wheels.", flush=True)
+            else:
+                smaller = "wheel from smaller wheels" if len(made[0]) < len(tickets) else direct
+                print(f"{direct.capitalize()}: {len(tickets)} lines; from smaller wheels: {len(made[0])} "
+                      f"lines; keeping the {smaller}", flush=True)
+                if len(made[0]) < len(tickets):
+                    tickets[:] = made[0]
+                    runs.append(made[1])
+                    progress.save()
+        if (auto_parts and proven is None and not smallest() and lonely_fits(parameters)
+                and not any(LONELY_RUN in run for run in runs)):
+            # --auto: the lonely-draws-first build as well, for the wheels it is for.
+            # It gives the same wheel every time, so a wheel whose record has it is not built again.
+            print(f"{len(tickets)} lines so far; now building with the lonely draws first", flush=True)
+            try:
+                lonely = lonely_build(
+                    parameters, note=lambda text: print(text, flush=True), power=options.lonely_power,
+                )
+            except EngineError as error:
+                print(f"{error} No lonely-draws-first build.", flush=True)
+            else:
+                kept = len(lonely) < len(tickets)
+                print(f"{len(tickets)} lines so far; lonely-draws-first build: {len(lonely)} lines; "
+                      f"keeping the {'lonely-draws-first build' if kept else 'wheel so far'}", flush=True)
+                runs.append(f"{LONELY_RUN} (power {options.lonely_power:g}) gave {len(lonely)} lines"
+                            + ("" if kept else f", not fewer than the {len(tickets)} there were"))
+                if kept:
+                    tickets[:] = lonely
+                    progress.save()
+        if (auto_parts and proven is None and not smallest() and families_within_reach(parameters)
+                and not any(FAMILIES_RUN in run for run in runs)):
+            # --auto: the build from families of lines as well, for the wheels it is for.
+            # It gives the same wheel every time, so a wheel whose record has it is not built again.
+            print(f"{len(tickets)} lines so far; now building from families of lines", flush=True)
+            try:
+                families, power = families_build(parameters, note=lambda text: print(text, flush=True))
+            except EngineError as error:
+                print(f"{error} No build from families of lines.", flush=True)
+            else:
+                kept = len(families) < len(tickets)
+                print(f"{len(tickets)} lines so far; build from families of lines: {len(families)} lines; "
+                      f"keeping the {'build from families of lines' if kept else 'wheel so far'}", flush=True)
+                runs.append(f"{FAMILIES_RUN} (power {power:g}) gave {len(families)} lines"
+                            + ("" if kept else f", not fewer than the {len(tickets)} there were"))
+                if kept:
+                    tickets[:] = families
+                    progress.save()
+        if proven is None and smallest() and (options.optimise or options.weighted or options.swap):
+            # Nothing to look for: the searches are left out.
+            print(f"{_counted_lines(len(tickets))}, and no wheel can have fewer: "
+                  "no smaller wheel is looked for.", flush=True)
+            options.optimise = options.weighted = options.swap = False
         if options.optimise:
             print(f"Complete with {len(tickets)} lines; looking for a smaller wheel", flush=True)
             lines_before, started, stopped = len(tickets), progress.seconds, False
@@ -729,14 +1065,29 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                 lines_before, len(tickets), progress.seconds - started,
                 options.optimise_seconds, options.optimise_attempts, stopped,
             ))
+        # --weighted, then --swap: searches on a complete wheel, run the same way.
+        searches = []
+        if options.weighted:
+            searches.append((
+                "with the weighted searches",
+                lambda **calls: weighted_search(
+                    parameters, list(tickets), options.weighted_effort, options.seed, **calls),
+                f"weighted searches, effort {options.weighted_effort:g}, seed {options.seed}",
+            ))
         if options.swap:
-            # Whole lines swapped at a steady heat (see swap.py).
-            print(f"Complete with {len(tickets)} lines; looking for a smaller wheel by swapping lines",
-                  flush=True)
+            searches.append((
+                "by swapping lines",
+                lambda **calls: swap_search(
+                    parameters, list(tickets), options.swap_effort, options.seed, options.swap_heat, **calls),
+                f"swap search, effort {options.swap_effort:g}, seed {options.seed}"
+                + (f", heat {options.swap_heat:g}" if options.swap_heat is not None else ""),
+            ))
+        for how, search_for, record in searches:
+            print(f"Complete with {len(tickets)} lines; looking for a smaller wheel {how}", flush=True)
             lines_before, started = len(tickets), progress.seconds
             stop = threading.Event()
 
-            def swapped(wheel: list[Ticket]) -> None:
+            def smaller(wheel: list[Ticket]) -> None:
                 # Kept in the same list, so a stopped run continues from here.
                 tickets[:] = wheel
                 progress.save()
@@ -744,16 +1095,15 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
 
             outcome: dict[str, object] = {}
 
-            def swap() -> None:
+            def look(search_for=search_for, outcome=outcome, stop=stop) -> None:
                 try:
-                    outcome["wheel"] = swap_search(
-                        parameters, list(tickets), options.swap_effort, options.seed, options.swap_heat,
-                        cancel=stop.is_set, reduced=swapped, note=lambda text: print(text, flush=True),
+                    outcome["wheel"] = search_for(
+                        cancel=stop.is_set, reduced=smaller, note=lambda text: print(text, flush=True),
                     )
                 except EngineError as error:
                     outcome["error"] = error
 
-            search = threading.Thread(target=swap)
+            search = threading.Thread(target=look)
             search.start()
             try:
                 # Waited for in short steps, so that Ctrl+C is heard.
@@ -771,11 +1121,11 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                 progress.save()
             runs.append(
                 f"{lines_before} to {len(tickets)} lines in "
-                f"{format_duration(progress.seconds - started)} (swap search, effort "
-                f"{options.swap_effort:g}, seed {options.seed}"
-                + (f", heat {options.swap_heat:g}" if options.swap_heat is not None else "")
+                f"{format_duration(progress.seconds - started)} ({record}"
                 + (", stopped early)" if stop.is_set() else ")")
             )
+            if stop.is_set():
+                break
     except EngineError as error:
         print(f"Cannot build this wheel: {error}")
         return 1
@@ -789,7 +1139,7 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         # The saved wheel stays, with this run added to its record.
         tickets = load_saved_wheel(path, options.range, options.line_length)[0]
         with open(path, "w") as file:
-            file.write(format_result(*wheel, tickets, seconds, runs) + saved_report)
+            file.write(format_result(*wheel, tickets, seconds, runs, [*commands, command]) + saved_report)
         _remove(partial, earlier_partial)
         print(f"No smaller wheel found; the run is noted in {path}.")
         return 0
@@ -805,7 +1155,7 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         )
         tickets = list(reference)
 
-    text = format_result(*wheel, tickets, seconds, runs)
+    text = format_result(*wheel, tickets, seconds, runs, [*commands, command])
     if not options.no_report:
         report = build_report(*wheel, tickets)
         text = attach_report(text, report)

@@ -1,0 +1,65 @@
+Unimatrix Zero
+Version: 1.0.0
+
+Range: 10
+Line length: 7
+Picked: 8
+Cover: 6
+
+*****
+1 (53.33%): 1 2 4 5 7 8 10
+2 (86.67%): 1 3 4 6 7 9 10
+3 (100.0%): 2 3 5 6 8 9 10
+*****
+Total number of lines: 3
+Time taken: 2 hours, 34 minutes, 37 seconds
+Optimisation runs:
+  1: 3 to 3 lines in 5 minutes, 0 seconds (30 seconds per attempt, stop after 10 failed attempts)
+  2: 3 to 3 lines in 1 hour, 36 minutes, 28 seconds (swap search, effort 1, seed 2)
+*****
+Coverage report (version: 1.0.0)
+
+Guarantee MET: at least 6 right on one line when 8 numbers are picked from 1 to 10, for all 45 combinations.
+
+Hits   | Tested | Covered | Percent | Most hits | Fewest hits | Average hits |
+------------------------------------------------------------------------------
+2 if 2 | 45     | 45      | 100.00  | 2         | 1           | 1.40         |
+2 if 3 | 120    | 120     | 100.00  | 3         | 2           | 2.45         |
+3 if 3 | 120    | 93      | 77.50   | 2         | 0           | 0.88         |
+2 if 4 | 210    | 210     | 100.00  | 3         | 2           | 2.90         |
+3 if 4 | 210    | 210     | 100.00  | 3         | 1           | 2.00         |
+4 if 4 | 210    | 102     | 48.57   | 2         | 0           | 0.50         |
+2 if 5 | 252    | 252     | 100.00  | 3         | 3           | 3.00         |
+3 if 5 | 252    | 252     | 100.00  | 3         | 2           | 2.75         |
+4 if 5 | 252    | 252     | 100.00  | 2         | 1           | 1.50         |
+5 if 5 | 252    | 63      | 25.00   | 1         | 0           | 0.25         |
+2 if 6 | 210    | 210     | 100.00  | 3         | 3           | 3.00         |
+3 if 6 | 210    | 210     | 100.00  | 3         | 3           | 3.00         |
+4 if 6 | 210    | 210     | 100.00  | 3         | 1           | 2.50         |
+5 if 6 | 210    | 183     | 87.14   | 2         | 0           | 1.00         |
+6 if 6 | 210    | 21      | 10.00   | 1         | 0           | 0.10         |
+2 if 7 | 120    | 120     | 100.00  | 3         | 3           | 3.00         |
+3 if 7 | 120    | 120     | 100.00  | 3         | 3           | 3.00         |
+4 if 7 | 120    | 120     | 100.00  | 3         | 3           | 3.00         |
+5 if 7 | 120    | 120     | 100.00  | 3         | 1           | 2.12         |
+6 if 7 | 120    | 66      | 55.00   | 1         | 0           | 0.55         |
+2 if 8 | 45     | 45      | 100.00  | 3         | 3           | 3.00         |
+3 if 8 | 45     | 45      | 100.00  | 3         | 3           | 3.00         |
+4 if 8 | 45     | 45      | 100.00  | 3         | 3           | 3.00         |
+5 if 8 | 45     | 45      | 100.00  | 3         | 3           | 3.00         |
+6 if 8 | 45     | 45      | 100.00  | 2         | 1           | 1.60         |
+------------------------------------------------------------------------------
+
+"A if B": lines with at least A numbers right when B numbers are picked.
+Tested: every combination of B numbers from the range.
+Covered: combinations that have at least one such line.
+Most / Fewest / Average hits: such lines for the best, worst and average combination.
+
+Best line for each combination of 8 picked numbers:
+  6 right: 36 (80.00%)
+  7 right: 9 (20.00%)
+
+Lines: 3 (0 repeated)
+No wheel for these numbers can have fewer than 2 lines (a floor from counting, not necessarily reachable).
+Lines each number is on (fewest 2, most 3):
+  1:2 2:2 3:2 4:2 5:2 6:2 7:2 8:2 9:2 10:3

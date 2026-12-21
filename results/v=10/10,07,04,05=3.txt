@@ -1,0 +1,48 @@
+Unimatrix Zero
+Version: 1.0.0
+
+Range: 10
+Line length: 7
+Picked: 5
+Cover: 4
+
+*****
+1 (50.0%): 1 2 3 4 5 6 7
+2 (83.33%): 1 2 3 4 8 9 10
+3 (100.0%): 1 5 6 7 8 9 10
+*****
+Total number of lines: 3
+Time taken: 5 minutes, 2 seconds
+Optimisation runs:
+  1: 3 to 3 lines in 5 minutes, 0 seconds (30 seconds per attempt, stop after 10 failed attempts)
+*****
+Coverage report (version: 1.0.0)
+
+Guarantee MET: at least 4 right on one line when 5 numbers are picked from 1 to 10, for all 252 combinations.
+
+Hits   | Tested | Covered | Percent | Most hits | Fewest hits | Average hits |
+------------------------------------------------------------------------------
+2 if 2 | 45     | 45      | 100.00  | 2         | 1           | 1.40         |
+2 if 3 | 120    | 120     | 100.00  | 3         | 2           | 2.45         |
+3 if 3 | 120    | 93      | 77.50   | 2         | 0           | 0.88         |
+2 if 4 | 210    | 210     | 100.00  | 3         | 2           | 2.90         |
+3 if 4 | 210    | 210     | 100.00  | 3         | 1           | 2.00         |
+4 if 4 | 210    | 102     | 48.57   | 2         | 0           | 0.50         |
+2 if 5 | 252    | 252     | 100.00  | 3         | 3           | 3.00         |
+3 if 5 | 252    | 252     | 100.00  | 3         | 2           | 2.75         |
+4 if 5 | 252    | 252     | 100.00  | 2         | 1           | 1.50         |
+------------------------------------------------------------------------------
+
+"A if B": lines with at least A numbers right when B numbers are picked.
+Tested: every combination of B numbers from the range.
+Covered: combinations that have at least one such line.
+Most / Fewest / Average hits: such lines for the best, worst and average combination.
+
+Best line for each combination of 5 picked numbers:
+  4 right: 189 (75.00%)
+  5 right: 63 (25.00%)
+
+Lines: 3 (0 repeated)
+No wheel for these numbers can have fewer than 2 lines (a floor from counting, not necessarily reachable).
+Lines each number is on (fewest 2, most 3):
+  1:3 2:2 3:2 4:2 5:2 6:2 7:2 8:2 9:2 10:2
