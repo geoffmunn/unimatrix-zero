@@ -919,12 +919,12 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         elif options.families:
             # Whole families of lines round a ring (see families.py): complete as it comes.
             try:
-                tickets[:], power = families_build(parameters, note=lambda text: print(text, flush=True))
+                tickets[:], power, ways = families_build(parameters, note=lambda text: print(text, flush=True))
             except EngineError as error:
                 print(f"{error} Building with full search.", flush=True)
             else:
                 progress.save()
-                runs.append(f"built from {FAMILIES_RUN} (power {power:g})")
+                runs.append(f"built from {FAMILIES_RUN} (power {power:g}, {ways} ways)")
                 print(f"Build from families of lines: {len(tickets)} lines", flush=True)
         elif options.parts and (saved or continued):
             print("--parts only applies to a new build; carrying on from the saved lines.")
@@ -1025,14 +1025,14 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
             # It gives the same wheel every time, so a wheel whose record has it is not built again.
             print(f"{len(tickets)} lines so far; now building from families of lines", flush=True)
             try:
-                families, power = families_build(parameters, note=lambda text: print(text, flush=True))
+                families, power, ways = families_build(parameters, note=lambda text: print(text, flush=True))
             except EngineError as error:
                 print(f"{error} No build from families of lines.", flush=True)
             else:
                 kept = len(families) < len(tickets)
                 print(f"{len(tickets)} lines so far; build from families of lines: {len(families)} lines; "
                       f"keeping the {'build from families of lines' if kept else 'wheel so far'}", flush=True)
-                runs.append(f"{FAMILIES_RUN} (power {power:g}) gave {len(families)} lines"
+                runs.append(f"{FAMILIES_RUN} (power {power:g}, {ways} ways) gave {len(families)} lines"
                             + ("" if kept else f", not fewer than the {len(tickets)} there were"))
                 if kept:
                     tickets[:] = families

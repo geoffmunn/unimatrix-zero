@@ -1961,9 +1961,11 @@ def test_auto_tries_the_lonely_build_once_for_a_wheel_it_is_for(tmp_path, capsys
 def test_families_build_is_complete_made_of_whole_families_and_the_same_every_time():
     parameters = (16, 6, 6, 8)
     notes = []
-    wheel, power = families_module.families_build(parameters, note=notes.append)
+    wheel, power, ways = families_module.families_build(parameters, note=notes.append)
     assert count_uncovered(*parameters, wheel) == 0
-    assert (wheel, power) == families_module.families_build(parameters)
+    assert (wheel, power, ways) == families_module.families_build(parameters)
+    # The ring is tried with all its multipliers, and then with every second one.
+    assert ways == 156 and any(note.startswith("Ring of 13, 3 standing still: 78 ways") for note in notes)
     # The ring is of 13, with three numbers standing still: turned or doubled, the wheel is itself.
     assert families_module.ring(16) == 13 and notes[0].startswith("Ring of 13, 3 standing still: 156 ways")
     lines = set(wheel)
@@ -1994,9 +1996,9 @@ def test_families_from_the_command_line(tmp_path, capsys):
     saved = cli.saved_wheel_path(results, (14, 5, 7, 5))
     wheel = cli.load_saved_wheel(saved, 14, 5)[0]
     assert count_uncovered(14, 5, 5, 7, wheel) == 0
-    built, power = families_module.families_build((14, 5, 5, 7))
+    built, power, ways = families_module.families_build((14, 5, 5, 7))
     assert wheel == built
-    record = f"built from whole families of lines round a ring, the lonely draws first (power {power:g})"
+    record = f"built from whole families of lines round a ring, the lonely draws first (power {power:g}, {ways} ways)"
     assert record in open(saved).read()
     assert "Build from families of lines" in capsys.readouterr().out
     # A wheel of another kind is built with full search, and says so.
@@ -2017,7 +2019,7 @@ def test_auto_tries_the_families_build_once_for_a_wheel_it_is_for(tmp_path, caps
     saved = cli.saved_wheel_path(results, (11, 4, 6, 4))
     wheel = cli.load_saved_wheel(saved, 11, 4)[0]
     assert count_uncovered(11, 4, 4, 6, wheel) == 0 and len(wheel) <= families
-    assert f"whole families of lines round a ring, the lonely draws first (power 0) gave {families} lines" in open(saved).read()
+    assert f"whole families of lines round a ring, the lonely draws first (power 0, 110 ways) gave {families} lines" in open(saved).read()
     # It is on the wheel's record, and gives the same wheel every time: not built again.
     assert cli.main(arguments) == 0
     assert "now building from families of lines" not in capsys.readouterr().out

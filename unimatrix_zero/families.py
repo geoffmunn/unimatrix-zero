@@ -26,6 +26,10 @@ next, so the wheel is built once for each power in FAMILY_POWERS and the
 smallest is kept (30/10/10/15: from 55,013 lines to 56,637).  Families
 that turn out not to be needed are dropped at the end.
 
+Then it is all done again with half the ways: the ring multiplied only by
+every second of its multipliers.  That gives twice as many families, each
+half the size, and a finer choice (30/10/10/15: 54,810 lines).
+
 Nothing is random and nothing is timed: the same call gives the same wheel.
 """
 
@@ -42,6 +46,9 @@ from .engine import EngineError, PHYSICAL_MEMORY
 
 # The powers the wheel is built with, one after another; 0 is the plain build.
 FAMILY_POWERS = (0.0, 2.0, 3.0, 3.5, 4.5, 5.0, 5.5, 6.5)
+# The ring is multiplied by all of its multipliers, and then by every second one only: half
+# as many ways, so twice as many families, each half the size, to choose among.
+FAMILY_SHARES = (1, 2)
 # Masks are 32-bit whole numbers: the largest Range.
 MAX_RANGE = 31
 # The smallest ring worth the name.
@@ -65,21 +72,28 @@ def ring(pool: int) -> int:
     return 0
 
 
-def _ways(pool: int) -> np.ndarray:
-    """Every way of turning and multiplying the ring, as a row of where each number goes."""
+def _ways(pool: int, share: int = 1) -> np.ndarray:
+    """Every way of turning and multiplying the ring, as a row of where each number goes.
+    With `share` 2 the ring is multiplied only by every second of its multipliers (the
+    squares), with 1 by all of them."""
     size = ring(pool)
+    root = next(
+        root for root in range(1, size)
+        if len({pow(root, power, size) for power in range(size - 1)}) == size - 1
+    )
+    multipliers = sorted({pow(root, share * power, size) for power in range(size - 1)})
     rows = [
         [(times * number + turn) % size for number in range(size)] + list(range(size, pool))
-        for times in range(1, size) for turn in range(size)
+        for times in multipliers for turn in range(size)
     ]
     return np.array(rows, dtype=np.int64)
 
 
-def _needs(parameters: tuple[int, int, int, int]) -> tuple[int, int]:
+def _needs(parameters: tuple[int, int, int, int], share: int = 1) -> tuple[int, int]:
     """The bytes the tables take, about, and the images worked out."""
     pool, pick, _, hits = parameters
     size = ring(pool)
-    order = size * (size - 1)
+    order = size * (size - 1) // share
     lines, draws = comb(pool, pick), comb(pool, hits)
     relation = int(1.1 * lines / order + size) * comb(pool - pick, hits - pick)
     return 12 * draws + 8 * lines + 4 * relation, (lines + draws) * order
@@ -295,8 +309,9 @@ def families_build(
     parameters: tuple[int, int, int, int],
     note: Optional[Callable[[str], None]] = None,
     powers: Sequence[float] = FAMILY_POWERS,
-) -> tuple[list[Ticket], float]:
-    """A complete wheel of whole families of lines, and the power that gave it.
+) -> tuple[list[Ticket], float, int]:
+    """A complete wheel of whole families of lines, and the power and the number of ways
+    of moving the ring that gave it.
 
     Raises EngineError where the wheel is not of the kind (see fits), numba
     is missing, or the tables would be too large for this machine."""
@@ -320,32 +335,42 @@ def families_build(
         raise EngineError("The build from families of lines needs at least one power.")
     say = note or (lambda text: None)
     size = ring(pool)
-    ways = _ways(pool)
-    table = _tables(ways, pool)
-    say(f"Ring of {size}" + (f", {pool - size} standing still" if pool > size else "")
-        + f": {ways.shape[0]} ways to turn and multiply it")
-    firsts = _firsts(_sets(pick, comb(pool, pick)), table)
-    lines, line_size = np.unique(firsts, return_counts=True)
-    say(f"{lines.size:,} families of lines")
-    firsts = _firsts(_sets(hits, comb(pool, hits)), table)
-    family, draw_size = _families(firsts, np.unique(firsts))
-    del firsts
-    say(f"{draw_size.size:,} families of draws")
     choose = np.array([[comb(n, r) for r in range(hits + 2)] for n in range(pool + 1)], dtype=np.int64)
-    starts, flat = _relation(lines, pool, pick, hits, choose, family, comb(pool - pick, hits - pick))
-    del family
-    line_size = line_size.astype(np.float64)
-    best: Optional[np.ndarray] = None
     best_lines, best_power = 0, 0.0
-    for power in powers:
-        order = _build(starts, flat, line_size, draw_size, float(power))
-        count = int(line_size[order].sum())
-        say(f"Power {power:g}: {count} lines in {order.size} families")
-        if best is None or count < best_lines:
-            best, best_lines, best_power = order, count, float(power)
+    best_firsts: Optional[np.ndarray] = None
+    best_ways: Optional[np.ndarray] = None
+    for share in FAMILY_SHARES:
+        ways = _ways(pool, share)
+        if best_ways is not None and (
+            ways.shape[0] == best_ways.shape[0]
+            or _needs(parameters, share)[0] > PHYSICAL_MEMORY * MEMORY_SHARE
+        ):
+            # No finer families to be had, or no room for their tables.
+            continue
+        table = _tables(ways, pool)
+        say(f"Ring of {size}" + (f", {pool - size} standing still" if pool > size else "")
+            + f": {ways.shape[0]} ways to turn and multiply it")
+        firsts = _firsts(_sets(pick, comb(pool, pick)), table)
+        lines, line_size = np.unique(firsts, return_counts=True)
+        say(f"{lines.size:,} families of lines")
+        firsts = _firsts(_sets(hits, comb(pool, hits)), table)
+        family, draw_size = _families(firsts, np.unique(firsts))
+        del firsts
+        say(f"{draw_size.size:,} families of draws")
+        starts, flat = _relation(lines, pool, pick, hits, choose, family, comb(pool - pick, hits - pick))
+        del family
+        line_size = line_size.astype(np.float64)
+        for power in powers:
+            order = _build(starts, flat, line_size, draw_size, float(power))
+            count = int(line_size[order].sum())
+            say(f"Power {power:g}: {count} lines in {order.size} families")
+            if best_firsts is None or count < best_lines:
+                best_firsts, best_ways = lines[order], ways
+                best_lines, best_power = count, float(power)
+        del starts, flat
     wheel = set()
-    for first in lines[best].tolist():
+    for first in best_firsts.tolist():
         numbers = [number for number in range(pool) if first >> number & 1]
-        for way in ways[:, numbers].tolist():
+        for way in best_ways[:, numbers].tolist():
             wheel.add(tuple(sorted(way)))
-    return sorted(wheel), best_power
+    return sorted(wheel), best_power, int(best_ways.shape[0])

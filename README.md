@@ -646,18 +646,24 @@ of the wheel jumps about by a family or two from one power to the next, so the
 wheel is built once for each of eight powers and the smallest is kept. Families
 that turn out not to be needed are dropped at the end.
 
+Then it is all done again with half the ways: the ring multiplied only by every
+second of its multipliers (406 ways for a ring of 29). That gives twice as many
+families, each half the size, so a finer choice, and the smallest wheel of both
+is the one kept.
+
 ```
 python -m unimatrix_zero 30 10 10 15 --families
 ```
 
-| Power | 0 | 2 | 3 | 3.5 | 4.5 | 5 | 5.5 | 6.5 |
+| 30/10/10/15, power | 0 | 2 | 3 | 3.5 | 4.5 | 5 | 5.5 | 6.5 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 30/10/10/15 | 56637 | 55825 | 55622 | 55419 | 55216 | 55216 | 55216 | 55013 |
+| 812 ways | 56637 | 55825 | 55622 | 55419 | 55216 | 55216 | 55216 | 55013 |
+| 406 ways | 56434 | 55622 | 55622 | 54810 | 55216 | 55622 | 55013 | 56028 |
 
 It applies where Guarantee equals Line length, fewer numbers are in a line
 than are picked, and Range is from 5 to 31; it needs numba and a few gigabytes
-for the 30-number wheel (about 5), and is refused where the tables would not
-fit. Nothing in it is random. On small wheels the families are too coarse to
+for the 30-number wheel (about 7; the second pass is left out where its tables
+would not fit), and is refused where the tables of the first would not fit. Nothing in it is random. On small wheels the families are too coarse to
 do well (16/6/6/8: 611 lines) and the other builds are better; `--auto` tries
 it and keeps whichever wheel is smallest.
 
