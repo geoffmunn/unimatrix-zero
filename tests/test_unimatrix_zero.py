@@ -1741,3 +1741,15 @@ def test_a_new_build_is_separate_lines_where_no_wheel_can_be_smaller(tmp_path, c
     path = cli.saved_wheel_path(results, (12, 4, 8, 2))
     assert path.endswith("=2.txt")
     assert cli.load_saved_wheel(path, 12, 4)[0] == [(0, 1, 2, 3), (4, 5, 6, 7)]
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "latin-1"])
+def test_cover_accepts_utf8_signature_before_first_ticket(encoding):
+    # Pasted Unicode and the editor's Latin-1 file reader see different prefixes.
+    text = "1 2 3 <<\r\n4 5 6\r\n".encode("utf-8-sig").decode(encoding)
+    assert parse_cover_text(text) == ([(0, 1, 2), (3, 4, 5)], [True, False])
+
+
+def test_cover_still_rejects_embedded_signature():
+    with pytest.raises(CoverError):
+        parse_cover_text("1 2 3\n\ufeff4 5 6")
