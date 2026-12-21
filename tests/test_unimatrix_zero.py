@@ -1741,3 +1741,18 @@ def test_a_new_build_is_separate_lines_where_no_wheel_can_be_smaller(tmp_path, c
     path = cli.saved_wheel_path(results, (12, 4, 8, 2))
     assert path.endswith("=2.txt")
     assert cli.load_saved_wheel(path, 12, 4)[0] == [(0, 1, 2, 3), (4, 5, 6, 7)]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_export_does_not_overwrite_another_input(tmp_path, capsys, reverse):
+    from unimatrix_zero import export
+
+    first = tmp_path / "wheel.txt"
+    second = tmp_path / "wheel.export.txt"
+    first.write_text("01 02 03\n")
+    second.write_text("04 05 06\n")
+    paths = [str(first), str(second)]
+    assert export.main(paths[::-1] if reverse else paths) == 1
+    assert "not exported" in capsys.readouterr().err
+    assert second.read_text() == "04 05 06\n"
+    assert (tmp_path / "wheel.export.export.txt").read_text() == "04 05 06\n"

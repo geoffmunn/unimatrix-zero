@@ -50,8 +50,13 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     )
     parser.add_argument("files", nargs="+", metavar="FILE", help="a saved results file")
     failed = 0
-    for path in parser.parse_args(arguments).files:
+    files = parser.parse_args(arguments).files
+    # A wildcard can include both a saved wheel and a previous export.
+    inputs = {os.path.normcase(os.path.realpath(path)) for path in files}
+    for path in files:
         try:
+            if os.path.normcase(os.path.realpath(export_path(path))) in inputs:
+                raise ValueError("the export would overwrite an input file")
             target, lines = export_lines(path)
         except (OSError, ValueError) as error:
             print(f"{path}: not exported: {error}", file=sys.stderr)
