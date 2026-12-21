@@ -49,7 +49,8 @@ import numpy as np
 from . import kernel
 from .cover import Ticket
 from .engine import (
-    CancelCheck, CoverageEngine, EngineError, count_uncovered, lex_batches, rank_rows,
+    CancelCheck, CoverageEngine, EngineError, count_uncovered, lex_batches, minimum_lines,
+    rank_rows,
 )
 
 # What one uncovered combination costs, in lines.  Above 1 a wheel is never
@@ -712,6 +713,8 @@ class OrbitSearch:
         complement: bool,
     ) -> None:
         pool, pick, _, hits = parameters
+        # No wheel has fewer lines than this: a search that gets there is over.
+        self.floor = minimum_lines(*parameters)
         # Too much to tabulate (see RELATION_WORK_LIMIT)?  A symmetry of g
         # arrangements leaves at least a g-th of the lines as orbits, so this
         # is known before any orbit is worked out, and again once they are.
@@ -897,7 +900,7 @@ class OrbitSearch:
         moves = max(1, self._moves_in(seconds, ANNEAL_WORK_PER_SECOND) // (sweeps * slices))
         reported = self.best_lines
         for done in range(1, sweeps + 1):
-            if cancel():
+            if cancel() or self.best_lines <= self.floor:
                 break
             for part in range(slices):
                 self._try(
@@ -905,7 +908,7 @@ class OrbitSearch:
                     hot * (cold / hot) ** ((part + 1) / slices),
                     moves,
                 )
-                if cancel():
+                if cancel() or self.best_lines <= self.floor:
                     break
             if self.best_lines < reported:
                 reported = self.best_lines
@@ -2147,11 +2150,17 @@ def _layout_build(
         say(f"{layout.name}: {search.best_lines} lines")
         if best is None or search.best_lines < best[0].best_lines:
             best = (search, layout)
+        if best[0].best_lines <= best[0].floor:
+            break
     if best is None:
         raise EngineError(TOO_LARGE)
     search, layout = best
     keep(search)
     say(f"Keeping {layout.name}")
+    if len(wheel) <= search.floor:
+        # Nothing left to look for: the other stages are left out.
+        say(f"{len(wheel)} lines, and no wheel can have fewer")
+        return wheel
     if layout.apart:
         _apart(
             lambda: search.run(seconds, BUILD_HEAT, SWEEPS_PER_STAGE, cancel, lambda: keep(search)),
@@ -2167,6 +2176,8 @@ def _layout_build(
         if found:
             found(list(wheel))
         say(f"{len(wheel)} lines when built again at other temperatures")
+    if len(wheel) <= search.floor:
+        return wheel
 
     if complement:
         try:
@@ -2176,7 +2187,7 @@ def _layout_build(
             return wheel
 
     generators = layout.generators
-    while len(generators) > 1 and not cancel():
+    while len(generators) > 1 and len(wheel) > search.floor and not cancel():
         generators = generators[:len(generators) // 2]
         say(f"{len(wheel)} lines; relaxing the symmetry")
         try:
@@ -2213,14 +2224,16 @@ def _tried(search: OrbitSearch, seconds: float, cancel: CancelCheck) -> None:
     and leave the search on the smallest wheel of them."""
     search.run(seconds, BUILD_HEAT, SWEEPS_PER_TRIAL, cancel)
     best = search.best_taken.copy(), search.best.copy()
+    lowest = search.best_lines
     for size in _smaller_sizes(search):
-        if cancel():
+        if cancel() or lowest <= search.floor:
             break
         search._empty()
         search.keep_to(size)
         search.run(seconds, BUILD_HEAT, SWEEPS_PER_TRIAL, cancel)
         if search.best[0] < best[1][0]:
             best = search.best_taken.copy(), search.best.copy()
+            lowest = search.best_lines
     search._empty()
     search.best_taken, search.best = best
     search.back_to_best()

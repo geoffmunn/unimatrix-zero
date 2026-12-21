@@ -85,10 +85,17 @@ It looks at what is there and says what it chose:
 
 | What is there | What `--auto` does |
 |---------------|--------------------|
-| A reference wheel in `results/reference`, and no saved wheel as small | Starts from the reference (`--reference`), then `--optimise`, then `--weighted`, then `--swap` |
-| A saved wheel (and no smaller reference) | Makes that wheel smaller: `--optimise`, then `--weighted`, then `--swap` |
-| Nothing, and the wheel has the shape for `--coded` (24/10/10/16) | Builds with `--coded`, and from smaller wheels (`--parts`), keeps the smaller; then `--optimise`, then `--weighted`, then `--swap` |
-| Nothing | Builds with `--symmetric` (which builds with full search too and keeps the smaller), and from smaller wheels (`--parts`), keeps the smaller; then `--optimise`, then `--weighted`, then `--swap` |
+| A reference wheel in `results/reference`, and no saved wheel as small | Starts from the reference (`--reference`) |
+| A saved wheel (and no smaller reference) | Starts from that wheel |
+| An unfinished build | Continues it |
+| Nothing, and the wheel has the shape for `--coded` (24/10/10/16) | Builds with `--coded` |
+| Nothing | Builds with `--symmetric` (which builds with full search too and keeps the smaller) |
+
+In every case it then puts the wheel together from smaller wheels as well
+(`--parts`) and keeps the smaller of the two, and goes on to `--optimise`,
+then `--weighted`, then `--swap`. A wheel with as few lines as any wheel can
+have (the "fewest possible" of the coverage report) is finished there: the
+steps that could only look for a smaller one are left out.
 
 Every step keeps the smallest wheel so far, so a step that finds nothing costs
 time and never lines. Run again, it carries on from the wheel it saved. The

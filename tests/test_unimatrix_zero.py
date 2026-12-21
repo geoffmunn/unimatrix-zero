@@ -1733,11 +1733,17 @@ def test_swap_and_auto_from_the_command_line(tmp_path, capsys):
     assert saved.endswith("10,05,03,04=7.txt") and "swap search, effort 0.0002, seed 2" in open(saved).read()
     # --auto with a wheel saved: --optimise and --swap on that wheel.
     capsys.readouterr()
-    assert cli.main(["10", "5", "3", "4", "--auto", "--optimise-seconds", "0.2", "--optimise-attempts", "1",
-                     "--swap-effort", "0.0001", "--no-report", "--results", results]) == 0
+    assert cli.main(["10", "5", "3", "4", "--auto", "--symmetric-seconds", "0.5", "--optimise-seconds", "0.2",
+                     "--optimise-attempts", "1", "--swap-effort", "0.0001", "--no-report",
+                     "--results", results]) == 0
     out = capsys.readouterr().out
     assert "Auto: a wheel is already saved" in out and "by swapping lines" in out
-    # --auto with nothing saved: a symmetric build first.
+    # The wheel from smaller wheels is tried as well, and the smaller of the two kept.
+    assert "Wheel so far: 7 lines; now building from smaller wheels" in out
+    assert cli.saved_wheel_path(results, (10, 5, 4, 3)).endswith("10,05,03,04=7.txt")
+    # --auto with nothing saved: a symmetric build first.  (In a directory of its
+    # own: the run above saved the smaller wheels it built.)
+    results = str(tmp_path / "nothing saved")
     assert cli.main(["9", "4", "2", "3", "--auto", "--symmetric-seconds", "0.5", "--optimise-seconds", "0.2",
                      "--optimise-attempts", "1", "--swap-effort", "0.0001", "--no-report",
                      "--results", results]) == 0
