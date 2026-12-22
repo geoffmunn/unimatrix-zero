@@ -1976,6 +1976,37 @@ def test_report_built_a_size_at_a_time_is_the_report_counted_line_by_line(monkey
             assert quick == report_module.build_report(pool, pick, picked, guarantee, tickets)
 
 
+def test_a_wheel_too_large_to_search_is_put_together_from_smaller_wheels(tmp_path, capsys, monkeypatch):
+    import unimatrix_zero.engine as engine_module
+    results = str(tmp_path / "results")
+    arguments = ["20", "6", "4", "8", "--auto", "--symmetric-seconds", "0.5", "--results", results]
+    with monkeypatch.context() as patch:
+        # With this little memory 20/6/4/8 cannot be kept track of; its smaller wheels can.
+        patch.setattr(engine_module, "MEMORY_LIMIT_BYTES", 500_000)
+        assert not engine_module.fits_in_memory(20, 6, 4, 8) and engine_module.fits_in_memory(11, 6, 4, 5)
+        assert cli.main(arguments) == 0
+        out = capsys.readouterr().out
+        assert "more than can be kept track of on this machine" in out
+        assert "Building the smaller wheel" in out and "No coverage report" in out
+        assert "Cannot build this wheel" not in out
+        saved = cli.saved_wheel_path(results, (20, 6, 8, 4))
+        # Run again, nothing is written: the wheel saved is as small as the smaller wheels give.
+        assert cli.main(arguments) == 0
+        assert "is already saved with" in capsys.readouterr().out
+        # A way to come by the wheel that was asked for by name is still tried as asked.
+        assert cli.main(arguments + ["--symmetric", "--overwrite"]) == 1
+        assert "Cannot build this wheel" in capsys.readouterr().out
+    wheel = cli.load_saved_wheel(saved, 20, 6)[0]
+    assert count_uncovered(20, 6, 4, 8, wheel) == 0
+    text = open(saved).read()
+    assert "Made from smaller wheels" in text
+    assert report_module.saved_commands(text)[-1].endswith("python -m unimatrix_zero 20 6 4 8 --auto --symmetric-seconds 0.5")
+    plan = compose_module.Plan((20, 6, 8, 4), {
+        key: value for key, value in compose_module.saved_wheels(results).items() if key != (20, 6, 8, 4)
+    })
+    assert len(wheel) == plan.lines_of()
+
+
 def test_families_build_is_complete_made_of_whole_families_and_the_same_every_time():
     parameters = (16, 6, 6, 8)
     notes = []

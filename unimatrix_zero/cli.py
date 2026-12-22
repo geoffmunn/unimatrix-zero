@@ -29,7 +29,9 @@ from typing import Optional, Sequence
 
 from . import __version__
 from .cover import CoverError, Ticket, parse_cover_text
-from .engine import CoverageEngine, EngineError, minimum_lines, separate_lines, validate_parameters
+from .engine import (
+    CoverageEngine, EngineError, fits_in_memory, minimum_lines, separate_lines, validate_parameters,
+)
 from .anneal import FAILURES_ALLOWED, shrink
 from .generator import GenerateOptions, generate
 from . import symmetric as symmetric_module
@@ -640,20 +642,17 @@ PARTS_ROUNDS = 2
 PARTS_LINES = 500_000
 
 
-def parts_build(
-    wheel: tuple[int, int, int, int], options: argparse.Namespace
-) -> Optional[tuple[list[Ticket], str]]:
-    """The wheel put together from smaller wheels on separate groups of its
-    numbers (see compose.py): its lines, and a note of what it is made from.
-    The smaller wheels that carry most of the lines are built first, with the
-    symmetric build and the weighted searches, and saved in the results
-    directory; only wheels this program built are drawn on.  None if there is
-    no way to make the wheel like this, or it would be too large."""
+def _parts_plan(wheel: tuple[int, int, int, int], options: argparse.Namespace, reference: bool = False):
+    """The plan (see compose.Plan) for the wheel from smaller wheels on separate groups
+    of its numbers, once the smaller wheels that carry most of its lines have been built,
+    with the symmetric build and the weighted searches, and saved in the results
+    directory.  With `reference` the wheels of the reference directory are drawn on as
+    well.  None if there is no way to make the wheel like this."""
     # Imported here: compose draws on this module for the report.
     from . import compose
 
     def planned() -> Optional[compose.Plan]:
-        saved = compose.saved_wheels(options.results, reference=False)
+        saved = compose.saved_wheels(options.results, reference=reference)
         # The wheel itself, if it is saved, is not a smaller wheel to make it from.
         saved.pop(wheel, None)
         try:
@@ -670,6 +669,7 @@ def parts_build(
             part for share, part, _ in plan.worth_building()
             if share >= PARTS_SHARE and comb(part[0], part[2]) <= PARTS_DRAWS
             and comb(part[0], part[1]) <= PARTS_DRAWS
+            and fits_in_memory(part[0], part[1], part[3], part[2])
         ][:PARTS_MOST]
         if not worth:
             break
@@ -686,6 +686,19 @@ def parts_build(
                 # Not a wheel the program builds directly: the plan does without it.
                 print("It cannot be built directly; left as it was planned.", flush=True)
         plan = planned()
+    return plan
+
+
+def parts_build(
+    wheel: tuple[int, int, int, int], options: argparse.Namespace
+) -> Optional[tuple[list[Ticket], str]]:
+    """The wheel put together from smaller wheels on separate groups of its
+    numbers (see compose.py and _parts_plan): its lines, and a note of what it
+    is made from.  Only wheels this program built are drawn on.  None if there
+    is no way to make the wheel like this, or it would be too large."""
+    from . import compose
+
+    plan = _parts_plan(wheel, options)
     if plan is None:
         return None
     try:
@@ -698,6 +711,53 @@ def parts_build(
         print("  " + row, flush=True)
     note = "made from smaller wheels (range/line length/guarantee/picked): " + "; ".join(plan.describe())
     return [tuple(int(number) for number in line) for line in lines], note
+
+
+def large_build(wheel: tuple[int, int, int, int], options: argparse.Namespace, command: str) -> int:
+    """A wheel with more draws than can be kept track of: put together from smaller
+    wheels (see compose.py) and saved, as `python -m unimatrix_zero.compose` does.
+
+    The smaller wheels worth building, and small enough to build, are built first; the
+    saved wheels are drawn on, those of the reference directory too unless --parts was
+    asked for.  Nothing is searched and no draw is looked at, so there is no search for
+    a smaller wheel afterwards and no coverage report: the wheel is complete by the way
+    it is put together."""
+    from . import compose
+
+    started = time.perf_counter()
+    number_range, line_length, picked, guarantee = wheel
+    print(f"{number_range}/{line_length}/{guarantee}/{picked} has {comb(number_range, picked):,} draws, "
+          "more than can be kept track of on this machine: it is put together from smaller wheels, "
+          "saved ones among them, and nothing is searched.", flush=True)
+    plan = _parts_plan(wheel, options, reference=not options.parts)
+    try:
+        if plan is None:
+            raise compose.ComposeError("there is no way to put it together from smaller wheels")
+        lines = plan.lines_of()
+        print(f"From smaller wheels: {lines} lines (no wheel has fewer than {compose.lowest_lines(wheel)})")
+        for row in plan.describe():
+            print("  " + row)
+        worth = compose.worth_rows(plan)
+        for row in worth:
+            print(row)
+        already = compose.saved_wheels(options.results, reference=False).get(wheel)
+        if already is not None and already[0] <= lines and not options.overwrite:
+            print(f"{already[1]} is already saved with {already[0]} lines; the smaller wheels saved now "
+                  "give no fewer." + (" Build the smaller wheels listed above and run this again." if worth else ""))
+            return 0
+        os.makedirs(options.results, exist_ok=True)
+        path = os.path.join(options.results, result_file_name(*wheel, lines))
+        written = compose.write_wheel(
+            plan, path, lambda: time.perf_counter() - started, note=print, command=command
+        )
+    except compose.ComposeError as error:
+        print(f"Cannot make this wheel: {error}")
+        return 1
+    print(f"Total lines: {written}")
+    print(f"Written to file {path}")
+    print("No coverage report, and no search for a smaller wheel: there are too many draws to look at. "
+          "The wheel is complete by the way it is put together.")
+    return 0
 
 
 def main(arguments: Optional[Sequence[str]] = None) -> int:
@@ -714,6 +774,16 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     command = command_line("python -m unimatrix_zero", sys.argv[1:] if arguments is None else arguments)
     if options.report:
         return _report_saved_wheel(path, options.results, wheel, command)
+    # A wheel with more draws than can be kept track of is put together from smaller
+    # wheels, unless another way to come by it was asked for.
+    try:
+        validate_parameters(options.range, options.line_length, options.guarantee, options.picked)
+        too_large = not fits_in_memory(options.range, options.line_length, options.guarantee, options.picked)
+    except EngineError:
+        too_large = False
+    if too_large and not (options.join or options.symmetric or options.reference or options.coded
+                          or options.lonely or options.families):
+        return large_build(wheel, options, command)
     saved = path is not None and not options.overwrite
     # With --auto, unless a way to come by the wheel was asked for: the wheel is
     # put together from smaller wheels as well, whatever it starts from.

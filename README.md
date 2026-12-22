@@ -100,7 +100,10 @@ smallest, and goes on to `--optimise`, then `--weighted`, then `--swap`. The
 lonely-draws-first build and the build from families of lines give the same
 wheel every time, so each is noted on the wheel's record and not run again for
 a wheel that has it there; the first can take hours for a large wheel (about
-ten for 30/10/8/10), the second most of an hour (30/10/10/15). A wheel with as few lines as any wheel can
+ten for 30/10/8/10), the second most of an hour (30/10/10/15). A wheel with
+more draws than the machine can keep track of (40/10/10/20) is put together
+from smaller wheels and nothing else is tried (see Wheels too large to
+search). A wheel with as few lines as any wheel can
 have (the "fewest possible" of the coverage report) is finished there: the
 steps that could only look for a smaller one are left out.
 
@@ -825,8 +828,14 @@ given at once.
 
 Every build above keeps track of every draw, and that stops being possible a
 little past two thousand million draws (80/10/9/20 has 3.5 million million
-million). For those wheels there is a separate command that never looks at a
-draw:
+million). The usual command sees this for itself: a wheel with more draws than this
+machine can keep track of is put together from smaller wheels and saved, with
+or without `--auto` or `--parts`, and without a search for a smaller wheel or
+a coverage report afterwards (unless another way to come by the wheel is asked
+for by name, such as `--symmetric`, which is then tried as asked). The smaller
+wheels worth building, and small enough to build, are built first; the rest of
+what follows applies to it as it does to the separate command, which never
+looks at a draw:
 
 ```
 python -m unimatrix_zero.compose 80 10 9 20 --plan

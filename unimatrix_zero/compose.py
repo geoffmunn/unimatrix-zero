@@ -439,6 +439,21 @@ def commands_behind(plan: Plan, command: str) -> list[str]:
     return [*commands, command] if command else commands
 
 
+def worth_rows(plan: Plan) -> list[str]:
+    """What to print about the smaller wheels worth building and saving first: a heading
+    and a row for each, with the command that builds it ([] if there are none)."""
+    worth = plan.worth_building()
+    if not worth:
+        return []
+    rows = ["Smaller wheels worth building and saving first (share of the lines that pass "
+            "through each, its lines in this plan, the fewest any wheel could have):"]
+    for share, part, part_lines in worth:
+        number_range, line_length, picked, guarantee = part
+        rows.append(f"  {share:6.1%}  {part_lines:>9} lines, at least {lowest_lines(part):>7}:  "
+                    f"python -m unimatrix_zero {number_range} {line_length} {guarantee} {picked}")
+    return rows
+
+
 def write_wheel(plan: Plan, path: str, seconds: Callable[[], float],
                 note: Optional[Callable[[str], None]] = None, command: str = "") -> int:
     """Write the planned wheel as a results file; returns its lines.  With a
@@ -519,14 +534,8 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
           f"(no wheel has fewer than {lowest_lines(wheel)})")
     for row in plan.describe():
         print("  " + row)
-    worth = plan.worth_building()
-    if worth:
-        print("Smaller wheels worth building and saving first (share of the lines that pass "
-              "through each, its lines in this plan, the fewest any wheel could have):")
-        for share, part, part_lines in worth:
-            number_range, line_length, picked, guarantee = part
-            print(f"  {share:6.1%}  {part_lines:>9} lines, at least {lowest_lines(part):>7}:  "
-                  f"python -m unimatrix_zero {number_range} {line_length} {guarantee} {picked}")
+    for row in worth_rows(plan):
+        print(row)
     if options.plan:
         hoped = Plan(wheel, saved, guess=True)
         print(f"If the wheels that can be built directly came to {GUESS_FACTOR} times the fewest "

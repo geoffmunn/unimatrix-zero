@@ -316,6 +316,14 @@ def validate_parameters(v: int, k: int, t: int, m: int) -> None:
             raise EngineError(message)
 
 
+def fits_in_memory(v: int, k: int, t: int, m: int, track_tables: bool = True) -> bool:
+    """Whether a CoverageEngine can be made for the wheel: a count is kept for every
+    draw, and (with track_tables) a table for every subset size a ticket is scored by."""
+    total = comb(v, m)
+    tables = sum(comb(v, s) for s in range(t, min(k, m - 1) + 1)) if track_tables else 0
+    return 3 * total + 4 * tables <= MEMORY_LIMIT_BYTES and total < 2**31
+
+
 class CoverageEngine:
     """Tracks which m-subsets are covered and scores candidate tickets."""
 
@@ -329,8 +337,7 @@ class CoverageEngine:
         table_sizes = (
             {s: comb(v, s) for s in range(t, self._top_table + 1)} if track_tables else {}
         )
-        needed = 3 * self.total + 4 * sum(table_sizes.values())
-        if needed > MEMORY_LIMIT_BYTES or self.total >= 2**31:
+        if not fits_in_memory(v, k, t, m, track_tables):
             raise EngineError(ALLOCATION_ERROR)
 
         # Every rank used is below self.total, so 32 bits are enough; larger
