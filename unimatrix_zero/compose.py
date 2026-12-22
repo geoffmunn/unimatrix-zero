@@ -39,7 +39,7 @@ from typing import Callable, Iterator, Optional, Sequence
 import numpy as np
 
 from . import __version__
-from .engine import EngineError, validate_parameters
+from .engine import EngineError, minimum_lines, validate_parameters
 from .report import command_line, commands_section, saved_commands
 
 RESULTS_DIRECTORY = "results"
@@ -107,8 +107,12 @@ def read_lines(path: str, wheel: Wheel) -> np.ndarray:
 
 
 def lowest_lines(wheel: Wheel) -> int:
-    """No wheel has fewer lines than this: draws over draws one line covers."""
+    """No wheel has fewer lines than this: draws over draws one line covers, or
+    for lines of two numbers, both wanted, the fewest there can be (see
+    engine.paired_lines; the plan comes to it with nothing saved)."""
     number_range, line_length, picked, guarantee = wheel
+    if line_length == guarantee == 2:
+        return minimum_lines(number_range, line_length, guarantee, picked)
     covered = sum(
         comb(line_length, hits) * comb(number_range - line_length, picked - hits)
         for hits in range(guarantee, min(line_length, picked) + 1)
@@ -440,17 +444,31 @@ def commands_behind(plan: Plan, command: str) -> list[str]:
 
 
 def worth_rows(plan: Plan) -> list[str]:
-    """What to print about the smaller wheels worth building and saving first: a heading
-    and a row for each, with the command that builds it ([] if there are none)."""
-    worth = plan.worth_building()
+    """What to print about the smaller wheels worth building and saving first (for a
+    plan that guesses: the wheels it takes as built): a heading and a row for each, with
+    the command that builds it ([] if there are none).  A listed wheel that is saved
+    already is marked with the lines of the saved one, and a closing row says why it is
+    listed all the same."""
+    worth = plan.worth_building(limit=25 if plan.guess else 12)
     if not worth:
         return []
-    rows = ["Smaller wheels worth building and saving first (share of the lines that pass "
-            "through each, its lines in this plan, the fewest any wheel could have):"]
+    if plan.guess:
+        rows = ["The wheels that would take it there, most used first (share, lines guessed):"]
+        why = "more lines than the guess for it"
+    else:
+        rows = ["Smaller wheels worth building and saving first (share of the lines that pass "
+                "through each, its lines in this plan, the fewest any wheel could have):"]
+        why = "more lines than the plan makes that wheel with, and is not used"
     for share, part, part_lines in worth:
         number_range, line_length, picked, guarantee = part
-        rows.append(f"  {share:6.1%}  {part_lines:>9} lines, at least {lowest_lines(part):>7}:  "
-                    f"python -m unimatrix_zero {number_range} {line_length} {guarantee} {picked}")
+        lines = (f"about {part_lines:>8} lines" if plan.guess
+                 else f"{part_lines:>9} lines, at least {lowest_lines(part):>7}")
+        saved = plan.saved.get(part)
+        rows.append(f"  {share:6.1%}  {lines}:  python -m unimatrix_zero {number_range} {line_length} "
+                    f"{guarantee} {picked}" + (f"  (already saved with {saved[0]} lines)" if saved else ""))
+    if any(part in plan.saved for _, part, _ in worth):
+        rows.append(f"A wheel marked as already saved has {why}: only one with fewer lines "
+                    "than are listed here would make this wheel smaller.")
     return rows
 
 
@@ -542,11 +560,8 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
               f"lines they could have (a guess), the wheel would be about {hoped.lines_of()} lines.")
         for row in hoped.describe():
             print("  " + row)
-        print("The wheels that would take it there, most used first (share, lines guessed):")
-        for share, part, part_lines in hoped.worth_building(limit=25):
-            number_range, line_length, picked, guarantee = part
-            print(f"  {share:6.1%}  about {part_lines:>8} lines:  "
-                  f"python -m unimatrix_zero {number_range} {line_length} {guarantee} {picked}")
+        for row in worth_rows(hoped):
+            print(row)
         return 0
     os.makedirs(options.results, exist_ok=True)
     path = os.path.join(options.results, result_file_name(wheel, lines))

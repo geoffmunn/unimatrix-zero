@@ -60,6 +60,9 @@ PARAMETER_SETS = [
     (12, 10, 9, 10),
     (12, 9, 7, 10),
     (11, 8, 2, 9),
+    # Lines of two numbers.
+    (8, 2, 2, 3),
+    (9, 2, 2, 4),
 ]
 
 
@@ -134,7 +137,7 @@ def test_remove_ticket_restores_state(v, k, t, m):
     assert engine.gains(probe).tolist() == reference.gains(probe).tolist()
 
 
-@pytest.mark.parametrize("v,k,t,m", [(8, 3, 2, 3), (9, 4, 3, 4), (9, 4, 2, 2), (10, 5, 3, 6)])
+@pytest.mark.parametrize("v,k,t,m", [(8, 3, 2, 3), (9, 4, 3, 4), (9, 4, 2, 2), (10, 5, 3, 6), (8, 2, 2, 3)])
 def test_best_ticket_is_first_maximum(v, k, t, m):
     tickets = random_tickets(v, k, 2, seed=1)
     engine = build_engine((v, k, t, m), tickets)
@@ -146,7 +149,7 @@ def test_best_ticket_is_first_maximum(v, k, t, m):
     assert engine.best_ticket() == (best, best_gain)
 
 
-@pytest.mark.parametrize("v,k,t,m", [(9, 4, 2, 3), (10, 5, 3, 4), (10, 4, 3, 3), (11, 6, 5, 6)])
+@pytest.mark.parametrize("v,k,t,m", [(9, 4, 2, 3), (10, 5, 3, 4), (10, 4, 3, 3), (11, 6, 5, 6), (9, 2, 2, 4)])
 def test_tracked_search_matches_streaming_search_every_round(v, k, t, m):
     tracked = CoverageEngine(v, k, t, m)
     plain = CoverageEngine(v, k, t, m)
@@ -405,9 +408,22 @@ def test_sort_orders_tickets_and_locks_together():
 
 def test_parameter_messages_use_the_wheel_terms():
     for parameters, word in [((10, 6, 7, 5), "Guarantee"), ((10, 20, 3, 6), "Line length"),
-                             ((6, 6, 3, 6), "Range"), ((10, 6, 3, 11), "Picked")]:
+                             ((6, 6, 3, 6), "Range"), ((10, 6, 3, 11), "Picked"),
+                             ((10, 1, 1, 3), "Line length must be between 2 and 15")]:
         with pytest.raises(EngineError, match=word):
             engine_module.validate_parameters(*parameters)
+    # Two numbers to a line is the shortest line there is.
+    engine_module.validate_parameters(10, 2, 2, 3)
+
+
+def test_a_cover_takes_lines_of_two_numbers():
+    cover = Cover(pool=7, pick=3, match=2, hits=2)
+    # Guarantee, line length and picked cannot all be two: picked moves up.
+    assert cover.set_pick(2) and cover.parameters == (7, 2, 2, 3)
+    assert not cover.set_hits(2) and not cover.set_pick(1)
+    assert parse_cover_text("1 2" + chr(10) + "3 4" + chr(10))[0] == [(0, 1), (2, 3)]
+    with pytest.raises(CoverError, match="between 2 and 15"):
+        parse_cover_text("5" + chr(10))
 
 
 def test_drop_unneeded_lines_keeps_the_cover_complete():
@@ -620,6 +636,8 @@ def test_minimum_lines_on_known_wheels():
     assert minimum_lines(10, 6, 4, 4) == 19          # Schoenheim; the true minimum is 20
     assert minimum_lines(10, 7, 5, 6) == 3           # counting only: guarantee below picked
     assert minimum_lines(40, 10, 5, 6) == 494
+    assert minimum_lines(9, 2, 2, 4) == 9            # lines of two: the true minimum (Turan)
+    assert minimum_lines(30, 2, 2, 6) == 75          # counting alone says 29
 
 
 def test_annealing_repairs_a_wheel_with_a_line_removed():
@@ -2124,6 +2142,61 @@ def test_a_new_build_is_separate_lines_where_no_wheel_can_be_smaller(tmp_path, c
     assert cli.load_saved_wheel(path, 12, 4)[0] == [(0, 1, 2, 3), (4, 5, 6, 7)]
 
 
+def test_lines_of_two_are_every_pair_within_groups_and_no_wheel_has_fewer():
+    paired_lines, minimum_lines = engine_module.paired_lines, engine_module.minimum_lines
+    assert paired_lines(9, 2, 2, 4) == [
+        (0, 1), (0, 2), (1, 2), (3, 4), (3, 5), (4, 5), (6, 7), (6, 8), (7, 8),
+    ]
+    # Groups as near to equal as can be, the larger first: 3, 2 and 2 of seven numbers.
+    assert paired_lines(7, 2, 2, 4) == [(0, 1), (0, 2), (1, 2), (3, 4), (5, 6)]
+    assert paired_lines(10, 3, 2, 4) is None
+    # A complete wheel of the fewest lines there can be, for every wheel of two-number lines.
+    for v, m in itertools.product(range(3, 13), range(3, 9)):
+        if m <= v:
+            engine_module.validate_parameters(v, 2, 2, m)
+            lines = paired_lines(v, 2, 2, m)
+            assert len(lines) == minimum_lines(v, 2, 2, m)
+            assert count_uncovered(v, 2, 2, m, lines) == 0
+            assert engine_module.proven_wheel(v, 2, 2, m)[0] in (lines, engine_module.separate_lines(v, 2, 2, m))
+    # No wheel has fewer: one line fewer leaves a draw without a line, whichever
+    # pairs are taken (wheels small enough to try them all).
+    for v, m in [(5, 3), (6, 3), (6, 4), (7, 4)]:
+        pairs = list(itertools.combinations(range(v), 2))
+        draws = [set(itertools.combinations(draw, 2)) for draw in itertools.combinations(range(v), m)]
+        assert not any(
+            all(draw.intersection(chosen) for draw in draws)
+            for chosen in itertools.combinations(pairs, minimum_lines(v, 2, 2, m) - 1)
+        )
+    # A wheel made from smaller wheels comes to the same count, and never fewer than it.
+    plan = compose_module.Plan((30, 2, 8, 2))
+    for v, m in [(9, 4), (20, 5), (30, 8)]:
+        assert plan.lines_of((v, 2, m, 2)) == minimum_lines(v, 2, 2, m) == compose_module.lowest_lines((v, 2, m, 2))
+
+
+def test_a_wheel_of_two_number_lines_is_built_at_once_and_a_saved_one_is_made_smaller(tmp_path, capsys):
+    results = str(tmp_path)
+    assert cli.main(["9", "2", "2", "4", "--auto", "--results", results]) == 0
+    printed = capsys.readouterr().out
+    assert "9 lines, every two numbers within each of 3 groups of the numbers: a complete wheel" in printed
+    assert "this one is as small as possible" in printed
+    path = cli.saved_wheel_path(results, (9, 2, 4, 2))
+    assert path.endswith("=9.txt")
+    tickets, _, runs, _ = cli.load_saved_wheel(path, 9, 2)
+    assert tickets == engine_module.paired_lines(9, 2, 2, 4)
+    assert runs == ["built as 9 lines, every two numbers within each of 3 groups of the numbers: "
+                    "no wheel can have fewer lines"]
+    # A saved wheel with more lines than are needed: every pair of six numbers but one.
+    larger = list(itertools.combinations(range(6), 2))[1:]
+    assert count_uncovered(6, 2, 2, 3, larger) == 0
+    (tmp_path / "06,02,02,03=14.txt").write_text(cli.format_result(6, 2, 3, 2, larger, 1.0))
+    assert cli.main(["6", "2", "2", "3", "--weighted", "--results", results]) == 0
+    smaller = cli.load_saved_wheel(cli.saved_wheel_path(results, (6, 2, 3, 2)), 6, 2)[0]
+    assert 6 <= len(smaller) < 14 and count_uncovered(6, 2, 2, 3, smaller) == 0
+    # One number to a line is still refused.
+    with pytest.raises(SystemExit):
+        cli.main(["9", "1", "1", "4", "--results", results])
+
+
 # --- wheels made from smaller wheels (compose) ---------------------------------
 
 
@@ -2319,3 +2392,32 @@ def test_the_plan_can_guess_at_wheels_not_yet_built(tmp_path, capsys):
         hoped.lines((30, 6, 10, 5))
     assert compose_module.main(["30", "6", "5", "10", "--plan", "--results", str(tmp_path)]) == 0
     assert "(a guess)" in capsys.readouterr().out and os.listdir(str(tmp_path)) == []
+
+
+def test_a_smaller_wheel_listed_as_worth_building_is_marked_if_it_is_saved_already(tmp_path, capsys):
+    def planned(wheel, name=None):
+        # Only the names of the saved wheels are read for a plan.
+        results = tmp_path / (name or "nothing")
+        results.mkdir(exist_ok=True)
+        if name:
+            (results / (name + ".txt")).write_text("")
+        assert compose_module.main([*wheel, "--plan", "--results", str(results)]) == 0
+        return capsys.readouterr().out
+
+    # Worth building first: 9/6/4/4, which the plan makes by joining smaller wheels.
+    command = "python -m unimatrix_zero 9 6 4 4"
+    assert command + chr(10) in planned(["20", "6", "4", "8"])
+    # Saved with more lines than joining gives, it is not used: listed still, and marked.
+    printed = planned(["20", "6", "4", "8"], "09,06,04,04=40")
+    assert command + "  (already saved with 40 lines)" + chr(10) in printed
+    assert "and is not used" in printed
+    # Saved with fewer, it is used and no longer listed.
+    printed = planned(["20", "6", "4", "8"], "09,06,04,04=12")
+    assert command not in printed and "already saved" not in printed
+    # The guess: 21/6/5/9 at 136 lines.  A saved wheel of more is listed still, and marked.
+    command = "136 lines:  python -m unimatrix_zero 21 6 5 9"
+    assert command + chr(10) in planned(["22", "6", "5", "9"])
+    printed = planned(["22", "6", "5", "9"], "21,06,05,09=137")
+    assert command + "  (already saved with 137 lines)" + chr(10) in printed
+    assert "more lines than the guess" in printed
+    assert "python -m unimatrix_zero 21 6 5 9" not in planned(["22", "6", "5", "9"], "21,06,05,09=136")

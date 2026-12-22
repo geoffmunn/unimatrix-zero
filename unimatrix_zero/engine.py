@@ -36,7 +36,8 @@ MAX_POOL = 99
 # memory check in CoverageEngine.  Picked goes up to 20; counts too large
 # for 64-bit integers are capped in _binom_table, and belong only to wheels
 # the memory check refuses anyway.
-MIN_PICK, MAX_PICK = 3, 15
+# A line of two numbers is the shortest there is a wheel for (see paired_lines).
+MIN_PICK, MAX_PICK = 2, 15
 MIN_MATCH, MAX_MATCH = 2, 14
 MIN_HITS, MAX_HITS = 2, 20
 MAX_SUBSET = max(MAX_PICK, MAX_HITS)
@@ -268,8 +269,12 @@ def minimum_lines(v: int, k: int, t: int, m: int) -> int:
 
     One ticket covers at most a fixed share of the m-subsets, which gives a
     counting bound.  When t == m the cover is a covering design, and the
-    Schoenheim bound applies as well; it is usually the stronger one.
+    Schoenheim bound applies as well; it is usually the stronger one.  With
+    two numbers to a line and both of them wanted (k == t == 2) the fewest
+    there can be is known exactly (see paired_lines).
     """
+    if k == t == 2:
+        return sum(comb(size, 2) for size in _group_sizes(v, m - 1))
     one_ticket = sum(comb(k, j) * comb(v - k, m - j) for j in range(t, min(k, m) + 1))
     bound = -(-comb(v, m) // one_ticket)
     if t == m:
@@ -293,6 +298,48 @@ def separate_lines(v: int, k: int, t: int, m: int) -> Optional[list[tuple[int, .
     if count * k > v or m - (v - count * k) <= count * (t - 1):
         return None
     return [tuple(range(at * k, (at + 1) * k)) for at in range(count)]
+
+
+def _group_sizes(v: int, groups: int) -> list[int]:
+    """The sizes of `groups` groups of v numbers, as near to equal as can be:
+    the larger ones first."""
+    size, over = divmod(v, groups)
+    return [size + 1] * over + [size] * (groups - over)
+
+
+def paired_lines(v: int, k: int, t: int, m: int) -> Optional[list[tuple[int, ...]]]:
+    """The smallest wheel there can be where a line is two numbers and both are
+    wanted (k == t == 2): every pair of numbers within each of m - 1 groups of
+    the numbers, the groups as near to equal as can be (zero-based), or None
+    for any other wheel.
+
+    Of m numbers picked, two are in the same group, and those two are a line.
+    No wheel has fewer lines: among the pairs that are not lines there can be
+    no m numbers with every pair of them, and Turan's theorem gives the most
+    pairs there can be like that -- those between m - 1 groups as near to
+    equal as can be, which leaves the pairs within them as the lines.
+    """
+    if not k == t == 2:
+        return None
+    lines: list[tuple[int, ...]] = []
+    first = 0
+    for size in _group_sizes(v, m - 1):
+        lines.extend(itertools.combinations(range(first, first + size), 2))
+        first += size
+    return lines
+
+
+def proven_wheel(v: int, k: int, t: int, m: int) -> Optional[tuple[list[tuple[int, ...]], str]]:
+    """A complete wheel that no wheel can be smaller than, where one is known
+    (separate_lines, then paired_lines), and what its lines are in words, to
+    follow the number of them; None where none is known."""
+    lines = separate_lines(v, k, t, m)
+    if lines is not None:
+        return lines, " with no number in common"
+    lines = paired_lines(v, k, t, m)
+    if lines is not None:
+        return lines, f", every two numbers within each of {m - 1} groups of the numbers"
+    return None
 
 
 def validate_parameters(v: int, k: int, t: int, m: int) -> None:

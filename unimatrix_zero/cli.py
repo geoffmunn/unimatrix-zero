@@ -30,7 +30,7 @@ from typing import Optional, Sequence
 from . import __version__
 from .cover import CoverError, Ticket, parse_cover_text
 from .engine import (
-    CoverageEngine, EngineError, fits_in_memory, minimum_lines, separate_lines, validate_parameters,
+    CoverageEngine, EngineError, fits_in_memory, minimum_lines, proven_wheel, validate_parameters,
 )
 from .anneal import FAILURES_ALLOWED, shrink
 from .generator import GenerateOptions, generate
@@ -892,19 +892,21 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         """Whether the wheel so far has as few lines as any wheel can have."""
         return bool(tickets) and len(tickets) <= minimum_lines(*parameters)
 
-    # A new build is over at once where lines with no number in common make a
-    # complete wheel that no wheel can be smaller than (see separate_lines).
+    # A new build is over at once where a complete wheel that no wheel can be
+    # smaller than is known: lines with no number in common, or every two numbers
+    # within groups of the numbers for lines of two (see engine.proven_wheel).
     proven = None
     # The wheel a coverage report was last worked out for, and the report (see below).
     checked: Optional[tuple[list[Ticket], CoverageReport]] = None
     if not (saved or continued or reference or options.join):
-        proven = separate_lines(*parameters)
+        proven = proven_wheel(*parameters)
     if proven is not None:
-        tickets[:] = proven
+        tickets[:] = proven[0]
         options.symmetric = options.coded = options.lonely = options.parts = options.families = False
         options.optimise = options.swap = options.weighted = auto_parts = False
-        print(f"{_counted_lines(len(tickets))} with no number in common: a complete wheel, "
-              "and no wheel can have fewer lines.", flush=True)
+        built = f"{_counted_lines(len(tickets))}{proven[1]}"
+        runs.append(f"built as {built}: no wheel can have fewer lines")
+        print(f"{built}: a complete wheel, and no wheel can have fewer lines.", flush=True)
     try:
         if polishing:
             # Symmetric polish of a saved wheel (see polish_wheel).

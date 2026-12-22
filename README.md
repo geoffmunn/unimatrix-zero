@@ -38,6 +38,14 @@ most ten of the twenty numbers picked are on neither, so one line has five.
 This also builds wheels that are too large for full search, as that one is;
 its coverage report takes about six minutes (`--no-report` leaves it out).
 
+A wheel with lines of two numbers (Line length 2, so Guarantee 2) is built the
+same way, at once and with nothing searched for: the numbers are put in
+Picked - 1 groups, as near to equal as can be, and the lines are every two
+numbers within a group. 9/2/2/4 is the nine pairs within 1 to 3, 4 to 6 and 7
+to 9: of four numbers picked, two are in the same group. No wheel has fewer
+lines (Turán's theorem), and that count is the one the coverage report gives as
+the fewest possible.
+
 The file is named after the wheel and its line count, two digits a number, in
 the order Range, Line length, Guarantee, Picked - `results/10,06,04,04=20.txt`
 for the example, and `20,10,09,10=3080.txt` for 20 10 9 10 with 3080 lines. A
@@ -798,7 +806,7 @@ number is on;
 - the fewest lines any wheel for these numbers could have. This is a floor from
 counting (one line can only cover so many combinations; for wheels where
 Guarantee equals Picked the stronger Schoenheim bound is used), so the true
-minimum is often higher.
+minimum is often higher. For lines of two numbers it is the true minimum.
 
 The report is built a size at a time: the counts for every combination of B
 numbers come from those of B - 1 numbers, so the work goes with the number of
@@ -873,6 +881,10 @@ over in the whole.
   have. That figure is a guess, not a promise, but the list under it shows
   where building time is best spent: wheels that are not in the plan yet and
   would change it most.
+  A wheel in either list that is saved already is marked `(already saved with
+  N lines)`. It is listed all the same because a smaller one would help: in the
+  first list the saved wheel has more lines than the plan makes that wheel with
+  by joining, and is not used; in the second it has more lines than the guess.
 - Without `--plan` the wheel is written to the results directory under the
   usual name. The rows carry no cover after each line, since that cannot be
   counted for a wheel this size, and the pairs the wheel was made from are
@@ -896,7 +908,7 @@ A wheel is described as range / line length / guarantee / picked:
 | Term | Allowed | Meaning | Original name |
 |------|---------|---------|---------------|
 | Range | line length+1 .. 99 | the wheel uses the numbers 1 to Range | Pool |
-| Line length | 3 .. 15 | how many numbers are on each line | Pick |
+| Line length | 2 .. 15 | how many numbers are on each line | Pick |
 | Guarantee | 2 .. 14 | how many picked numbers at least one line is sure to have | Match |
 | Picked | 2 .. 20 | how many numbers are picked (drawn) from the range | Hits |
 
