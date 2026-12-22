@@ -367,7 +367,7 @@ def test_parser_handles_comments_and_user_data():
 
 
 @pytest.mark.parametrize(
-    "text", ["1 2 2\n", "1 2 3\n4 5\n", "1 2 100\n", "1 2\n", "1 2 x\n"]
+    "text", ["1 2 2\n", "1 2 3\n4 5\n", "1 2 100\n", "1\n", "1 2 x\n"]
 )
 def test_parser_rejects_bad_lines(text):
     with pytest.raises(CoverError):
