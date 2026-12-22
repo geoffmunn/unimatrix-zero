@@ -1958,6 +1958,24 @@ def test_auto_tries_the_lonely_build_once_for_a_wheel_it_is_for(tmp_path, capsys
     assert "now building with the lonely draws first" not in capsys.readouterr().out
 
 
+def test_report_built_a_size_at_a_time_is_the_report_counted_line_by_line(monkeypatch):
+    import random
+    import unimatrix_zero.report as report_module
+    chosen = random.Random(3)
+    for pool, pick, picked, guarantee, count in (
+        (12, 5, 6, 4, 30), (14, 6, 7, 6, 80), (10, 3, 5, 3, 12), (9, 2, 4, 2, 7), (11, 5, 3, 3, 9), (13, 4, 13, 4, 20),
+    ):
+        tickets = [tuple(sorted(chosen.sample(range(pool), pick))) for _ in range(count)]
+        tickets.append(tickets[0])
+        assert report_module.quick_report(pool, pick, picked, tickets)
+        quick = report_module.build_report(pool, pick, picked, guarantee, tickets)
+        with monkeypatch.context() as patch:
+            # No room for the counts: every line is counted against every combination.
+            patch.setattr(report_module, "PHYSICAL_MEMORY", 0)
+            assert not report_module.quick_report(pool, pick, picked, tickets)
+            assert quick == report_module.build_report(pool, pick, picked, guarantee, tickets)
+
+
 def test_families_build_is_complete_made_of_whole_families_and_the_same_every_time():
     parameters = (16, 6, 6, 8)
     notes = []

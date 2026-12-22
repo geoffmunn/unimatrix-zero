@@ -6,6 +6,12 @@ to the wheel's picked count) it counts the lines that have at least A of
 them (A from 2 up to the guarantee).  Each "A if B" row then says how many
 of those combinations have such a line, and how many lines the best, worst
 and average combination has.
+
+With numba, and room in memory, the counts are built a size at a time, each
+from the size before (see _by_size and _step_up): the work goes with the
+number of combinations, not with combinations times lines, and the report
+of 30/10/10/15 (155 million draws, 55,000 lines) takes two minutes where
+it took hours.  Otherwise every line is counted against every combination.
 """
 
 from __future__ import annotations
@@ -20,7 +26,7 @@ import numpy as np
 
 from . import __version__, kernel
 from .cover import Ticket
-from .engine import SCORE_THREADS, _score_pool, lex_batches, minimum_lines
+from .engine import PHYSICAL_MEMORY, SCORE_THREADS, _score_pool, lex_batches, minimum_lines
 
 REPORT_MARKER = "*****\nCoverage report"
 # Line-by-combination cells compared at a time (one byte each, per thread).
@@ -28,9 +34,13 @@ REPORT_CELLS = 16_000_000
 
 # Numbers a line can be held in as bits, for the compiled count.
 COMPILED_RANGE = 64
+# The share of the machine's memory the counts by size may take (see _by_size).
+STEPPED_SHARE = 0.4
+# The parts the combinations of one size are counted in, side by side.
+STEPPED_PARTS = 512
 
 if kernel.available:
-    from numba import njit
+    from numba import njit, prange
 
     @njit(cache=True, nogil=True)
     def _measure_compiled(batch, line_bits, lowest, top):
@@ -76,6 +86,109 @@ if kernel.available:
                     highest -= 1
             best[highest] += 1
         return covered, most, fewest, total, best
+
+
+    @njit(cache=True, nogil=True)
+    def _whole_lines(lines, places, choose, out):
+        """For every set of as many numbers as a row of `places` has: the lines it is all on."""
+        for line in range(lines.shape[0]):
+            for row in range(places.shape[0]):
+                rank = 0
+                for at in range(places.shape[1]):
+                    rank += choose[lines[line, places[row, at]], at + 1]
+                out[rank] += 1
+
+    @njit(cache=True, nogil=True, parallel=True)
+    def _step_up(before, whole, after, keep, pool, size, top, line_count, choose, parts):
+        """The counts for every combination of `size` numbers, from those of one number fewer.
+
+        before[rank, r - 1] is the lines with exactly r numbers of the combination of
+        size - 1 numbers at that rank; after is the same for size, filled in if `keep`.
+        Leaving each number of a combination out in turn, a line with r of its numbers
+        is met size - r times with r and r times with r - 1, so
+
+            sum over the smaller combinations of their count for r
+                = (size - r) * count for r + (r + 1) * count for r + 1
+
+        which gives the counts from the top r down.  The top one, where a line can hold
+        the whole combination, is `whole`.  Returns, for each r, the combinations with a
+        line that has at least r right, and the most, fewest and total of such lines."""
+        sets = choose[pool, size]
+        covered = np.zeros((parts, top + 2), dtype=np.int64)
+        most = np.zeros((parts, top + 2), dtype=np.int64)
+        fewest = np.full((parts, top + 2), line_count, dtype=np.int64)
+        total = np.zeros((parts, top + 2), dtype=np.int64)
+        known = before.shape[1]
+        for part in prange(parts):
+            low, high = part * sets // parts, (part + 1) * sets // parts
+            if low == high:
+                continue
+            numbers = np.empty(size, dtype=np.int64)
+            left = low
+            for at in range(size - 1, -1, -1):
+                number = at
+                while choose[number + 1, at + 1] <= left:
+                    number += 1
+                numbers[at] = number
+                left -= choose[number, at + 1]
+            below = np.empty(size + 1, dtype=np.int64)
+            sums = np.empty(top + 2, dtype=np.int64)
+            exact = np.empty(top + 2, dtype=np.int64)
+            for rank in range(low, high):
+                # The rank of the combination without its number at each place.
+                below[0] = 0
+                for at in range(size):
+                    below[at + 1] = below[at] + choose[numbers[at], at + 1]
+                sums[:] = 0
+                above = 0
+                for at in range(size - 1, -1, -1):
+                    smaller = below[at] + above
+                    for r in range(known):
+                        sums[r + 1] += before[smaller, r]
+                    above += choose[numbers[at], at]
+                exact[top + 1] = 0
+                for r in range(top, 0, -1):
+                    if r == size:
+                        exact[r] = whole[rank]
+                    else:
+                        exact[r] = (sums[r] - (r + 1) * exact[r + 1]) // (size - r)
+                    if keep:
+                        after[rank, r - 1] = exact[r]
+                lines = 0
+                for r in range(top, 0, -1):
+                    lines += exact[r]
+                    if lines:
+                        covered[part, r] += 1
+                    if lines > most[part, r]:
+                        most[part, r] = lines
+                    if lines < fewest[part, r]:
+                        fewest[part, r] = lines
+                    total[part, r] += lines
+                # The next combination in order.
+                at = 0
+                while at < size - 1 and numbers[at] + 1 == numbers[at + 1]:
+                    numbers[at] = at
+                    at += 1
+                numbers[at] += 1
+        return covered.sum(axis=0), _columns_most(most), _columns_fewest(fewest), total.sum(axis=0)
+
+    @njit(cache=True, nogil=True)
+    def _columns_most(values):
+        out = np.zeros(values.shape[1], dtype=np.int64)
+        for row in range(values.shape[0]):
+            for column in range(values.shape[1]):
+                if values[row, column] > out[column]:
+                    out[column] = values[row, column]
+        return out
+
+    @njit(cache=True, nogil=True)
+    def _columns_fewest(values):
+        out = values[0].copy()
+        for row in range(values.shape[0]):
+            for column in range(values.shape[1]):
+                if values[row, column] < out[column]:
+                    out[column] = values[row, column]
+        return out
 
 
 # Heading of the record of commands in a results file, and its rows.
@@ -179,6 +292,61 @@ class CoverageReport:
         return self.guarantee_row.covered == self.guarantee_row.tested
 
 
+def _stepped_bytes(number_range: int, line_length: int, picked: int, line_count: int) -> int:
+    """The most memory the counts by size take: those of two sizes next to each other."""
+    width = 2 if line_count < 1 << 16 else 4
+    held = [comb(number_range, size) * min(line_length, size) * width for size in range(picked)]
+    return max(held[size] + held[size - 1] for size in range(1, picked)) if picked > 1 else 0
+
+
+def _by_size(report: CoverageReport, tickets: Sequence[Ticket]) -> None:
+    """Fill in the rows of the report a size at a time, each from the size before (see
+    _step_up): every combination is looked at once for each of its numbers, not once
+    for each line of the wheel."""
+    pool, pick, picked, guarantee = report.number_range, report.line_length, report.picked, report.guarantee
+    count = len(tickets)
+    kind = np.uint16 if count < 1 << 16 else np.uint32
+    lines = np.array([sorted(ticket) for ticket in tickets], dtype=np.int64)
+    choose = np.array(
+        [[comb(n, r) for r in range(max(picked, pick) + 2)] for n in range(pool + 2)], dtype=np.int64
+    )
+    before = np.array(report.number_use, dtype=kind).reshape(pool, 1)
+    nothing = np.zeros(0, dtype=kind)
+    for size in range(2, picked + 1):
+        top = min(pick, size)
+        whole = nothing
+        if size <= pick:
+            whole = np.zeros(comb(pool, size), dtype=kind)
+            places = np.array(list(itertools.combinations(range(pick), size)), dtype=np.int64)
+            _whole_lines(lines, places, choose, whole)
+        keep = size < picked
+        after = np.zeros((comb(pool, size), top) if keep else (1, top), dtype=kind)
+        covered, most, fewest, total = _step_up(
+            before, whole, after, keep, pool, size, top, count, choose, STEPPED_PARTS
+        )
+        tested = comb(pool, size)
+        for needed in range(2, min(size, guarantee) + 1):
+            report.rows.append(HitRow(
+                needed, size, tested=tested, covered=int(covered[needed]), most=int(most[needed]),
+                fewest=int(fewest[needed]), total=int(total[needed]),
+            ))
+        if size == picked:
+            # A combination's best line has r right where some line has r and none has more.
+            report.best_match = [tested - int(covered[1])] + [
+                int(covered[r] - covered[r + 1]) for r in range(1, top + 1)
+            ] + [0] * (size - top)
+        before = after
+
+
+def quick_report(number_range: int, line_length: int, picked: int, tickets: Sequence[Ticket]) -> bool:
+    """Whether the report of this wheel is built a size at a time (see _by_size): in
+    minutes at most, where counting every line against every combination can take hours."""
+    return bool(
+        kernel.available and tickets and all(len(set(ticket)) == line_length for ticket in tickets)
+        and _stepped_bytes(number_range, line_length, picked, len(tickets)) <= PHYSICAL_MEMORY * STEPPED_SHARE
+    )
+
+
 def build_report(
     number_range: int, line_length: int, picked: int, guarantee: int, tickets: Sequence[Ticket]
 ) -> CoverageReport:
@@ -191,6 +359,10 @@ def build_report(
     for index, ticket in enumerate(tickets):
         on_line[list(ticket), index] = 1
     report.number_use = [int(count) for count in on_line.sum(axis=1)] if tickets else [0] * number_range
+    if quick_report(number_range, line_length, picked, tickets):
+        # With numba, and room for the counts, the report is built a size at a time.
+        _by_size(report, tickets)
+        return report
     batch_rows = max(1, REPORT_CELLS // on_line.shape[1])
     # With numba the lines are counted in a compiled loop, many times as fast.
     compiled = kernel.available and number_range <= COMPILED_RANGE and bool(tickets)

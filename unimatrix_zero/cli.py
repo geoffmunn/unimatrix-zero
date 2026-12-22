@@ -42,7 +42,8 @@ from .symmetric import (
     SEED, STAGE_SECONDS, has_complement, polish_wheel, rebuild_wheel, symmetric_build, symmetric_core,
 )
 from .report import (
-    COMMANDS_HEADING, REPORT_MARKER, attach_report, build_report, command_line, commands_section,
+    COMMANDS_HEADING, REPORT_MARKER, CoverageReport, attach_report, build_report, command_line,
+    commands_section, quick_report,
     format_report, read_result, saved_commands, shown_percent,
 )
 
@@ -824,6 +825,8 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     # A new build is over at once where lines with no number in common make a
     # complete wheel that no wheel can be smaller than (see separate_lines).
     proven = None
+    # The wheel a coverage report was last worked out for, and the report (see below).
+    checked: Optional[tuple[list[Ticket], CoverageReport]] = None
     if not (saved or continued or reference or options.join):
         proven = separate_lines(*parameters)
     if proven is not None:
@@ -976,13 +979,22 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                     tickets[:] = full
                 progress.save()
         if proven is None and (continued or not saved):
+            complete = False
             if tickets:
                 # Nothing more is printed until this is done: minutes, for a large wheel.
                 print(f"Working out what the {len(tickets)} lines cover", flush=True)
-            generate(
-                parameters, tickets, [False] * len(tickets), GenerateOptions(),
-                progress.emit, lambda: False,
-            )
+                if quick_report(*wheel[:3], tickets):
+                    # The report says whether anything is left to cover, far sooner than
+                    # the search can be set up; it is kept for the results file.
+                    checked = (list(tickets), build_report(*wheel, tickets))
+                    complete = checked[1].guarantee_met
+            if complete:
+                print(f"{len(tickets)} lines, 100.00% covered", flush=True)
+            else:
+                generate(
+                    parameters, tickets, [False] * len(tickets), GenerateOptions(),
+                    progress.emit, lambda: False,
+                )
         if auto_parts and proven is None and not smallest():
             # --auto: the wheel from smaller wheels is kept if it is the smaller,
             # whether the other was built just now, saved, continued or a reference.
@@ -1157,7 +1169,7 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
 
     text = format_result(*wheel, tickets, seconds, runs, [*commands, command])
     if not options.no_report:
-        report = build_report(*wheel, tickets)
+        report = checked[1] if checked is not None and checked[0] == tickets else build_report(*wheel, tickets)
         text = attach_report(text, report)
         print(format_report(report))
     # Saved under its line count, so a wheel saved before stays beside it.

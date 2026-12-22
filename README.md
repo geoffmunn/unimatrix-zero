@@ -797,6 +797,16 @@ counting (one line can only cover so many combinations; for wheels where
 Guarantee equals Picked the stronger Schoenheim bound is used), so the true
 minimum is often higher.
 
+The report is built a size at a time: the counts for every combination of B
+numbers come from those of B - 1 numbers, so the work goes with the number of
+combinations and not with combinations times lines. For 30/10/10/15 (155
+million draws, 55,000 lines) that is two minutes where counting every line
+against every combination took hours. It needs numba and room for the counts
+of two sizes at once (about 5 GB for that wheel); without either, the lines
+are counted one by one as before, with the same result. After a build the same
+report is what says whether the wheel is complete, so a large wheel that is
+complete as built is not gone through a second time.
+
 ### Exporting the lines
 
 To get the lines of a saved wheel on their own - no header, no cover after each
