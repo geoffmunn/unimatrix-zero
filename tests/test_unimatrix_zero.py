@@ -4,6 +4,7 @@ import itertools
 import os
 import random
 import re
+import shutil
 from math import comb
 
 import numpy as np
@@ -2014,6 +2015,14 @@ def test_a_wheel_too_large_to_search_is_put_together_from_smaller_wheels(tmp_pat
         # A way to come by the wheel that was asked for by name is still tried as asked.
         assert cli.main(arguments + ["--symmetric", "--overwrite"]) == 1
         assert "Cannot build this wheel" in capsys.readouterr().out
+        # Moved to the folder for its range, it is the wheel kept: nothing is written.
+        folder = tmp_path / "results" / "v=20"
+        folder.mkdir()
+        saved = shutil.move(saved, str(folder))
+        assert cli.main(arguments) == 0
+        assert f"{saved} is already saved with" in capsys.readouterr().out
+        assert cli.saved_wheel_path(results, (20, 6, 8, 4)) == saved and os.listdir(folder) == [os.path.basename(saved)]
+        assert not any(name.startswith("20,06,04,08=") for name in os.listdir(results))
     wheel = cli.load_saved_wheel(saved, 20, 6)[0]
     assert count_uncovered(20, 6, 4, 8, wheel) == 0
     text = open(saved).read()
@@ -2260,6 +2269,140 @@ def test_reference_wheels_can_be_left_out_and_the_wheel_itself_is_never_a_part(t
     assert "1 saved wheels" in capsys.readouterr().out
 
 
+def test_saved_wheels_are_found_in_the_folders_named_for_a_range(tmp_path):
+    results = tmp_path / "results"
+    for folder in ("v=8", "v=9", "v=10", "old", "v=8/deeper", "reference/v=8"):
+        (results / folder).mkdir(parents=True)
+    (results / "v=11").write_text("a file, not a folder")
+    # (A saved wheel is known by the name of its file alone.)
+    for name in (
+        "08,05,03,04=6.txt", "v=8/08,05,03,04=5.txt", "old/08,05,03,04=1.txt", "v=8/deeper/08,05,03,04=1.txt",
+        "reference/v=8/08,05,03,04=2.txt", "09,05,03,04=7.txt", "v=9/09,05,03,04=7.txt",
+        "v=10/07,05,03,04=3.txt", "v=8/Wheel 8 4 4 3.txt", "reference/10,05,03,04=4.txt",
+    ):
+        (results / name).write_text("01 02 03 04 05" + chr(10))
+    directory = str(results)
+
+    def inside(*names):
+        return os.path.join(directory, *names)
+
+    # The folders for a range, the lowest range first, then the directory itself; no other folder.
+    assert report_module.range_folders(directory) == [inside("v=8"), inside("v=9"), inside("v=10")]
+    assert report_module.wheel_folders(directory) == [inside("v=8"), inside("v=9"), inside("v=10"), directory]
+    assert report_module.wheel_folders(inside("none")) == [inside("none")]
+    # The smallest wheel, whichever of them it is in; of two as small, the one kept in a folder for a range.
+    assert cli.saved_wheel_path(directory, (8, 5, 4, 3)) == inside("v=8", "08,05,03,04=5.txt")
+    assert cli.saved_wheel_path(directory, (9, 5, 4, 3)) == inside("v=9", "09,05,03,04=7.txt")
+    # A wheel is known by the name of its file, not of its folder; an earlier name is read there too.
+    assert cli.saved_wheel_path(directory, (7, 5, 4, 3)) == inside("v=10", "07,05,03,04=3.txt")
+    assert cli.saved_wheel_path(directory, (8, 4, 4, 3)) == inside("v=8", "Wheel 8 4 4 3.txt")
+    assert cli.saved_wheel_path(directory, (8, 6, 4, 3)) is None
+    assert cli.saved_wheel_path(inside("none"), (8, 5, 4, 3)) is None
+    # The reference directory is read the same way.
+    assert cli.saved_wheel_path(inside("reference"), (8, 5, 4, 3)) == inside("reference", "v=8", "08,05,03,04=2.txt")
+    assert compose_module.saved_wheels(directory) == {
+        (8, 5, 4, 3): (2, inside("reference", "v=8", "08,05,03,04=2.txt")),
+        (9, 5, 4, 3): (7, inside("v=9", "09,05,03,04=7.txt")),
+        (7, 5, 4, 3): (3, inside("v=10", "07,05,03,04=3.txt")),
+        (10, 5, 4, 3): (4, inside("reference", "10,05,03,04=4.txt")),
+    }
+    assert compose_module.saved_wheels(directory, reference=False) == {
+        (8, 5, 4, 3): (5, inside("v=8", "08,05,03,04=5.txt")),
+        (9, 5, 4, 3): (7, inside("v=9", "09,05,03,04=7.txt")),
+        (7, 5, 4, 3): (3, inside("v=10", "07,05,03,04=3.txt")),
+    }
+    # The wheel kept for a set of numbers is the one in a folder for a range, if there is one.
+    assert cli.kept_wheel(directory, (8, 5, 4, 3)) == (5, inside("v=8", "08,05,03,04=5.txt"))
+    assert cli.kept_wheel(directory, (10, 5, 4, 3)) is None and cli.kept_wheel(inside("none"), (8, 5, 4, 3)) is None
+    # A smaller wheel takes its place, and the file it had goes.
+    assert cli.place_to_save(directory, (8, 5, 4, 3), 4) == (
+        inside("v=8", "08,05,03,04=4.txt"), [inside("v=8", "08,05,03,04=5.txt")],
+        "It takes the place of " + inside("v=8", "08,05,03,04=5.txt") + ", now removed.",
+    )
+    # Any other wheel is saved in the directory itself, and nothing goes: one no smaller,
+    # one that came from a reference wheel, one with no wheel kept for its numbers.
+    for lines, own, why in ((5, True, "has no more lines (5)"), (4, False, "comes from a reference wheel")):
+        path, replaced, note = cli.place_to_save(directory, (8, 5, 4, 3), lines, own=own)
+        assert path == inside(f"08,05,03,04={lines}.txt") and replaced == [] and why in note
+        assert inside("v=8", "08,05,03,04=5.txt") in note and "stays as it is" in note
+    assert cli.place_to_save(directory, (10, 5, 4, 3), 3) == (inside("10,05,03,04=3.txt"), [], "")
+    assert cli.place_to_save(inside("none"), (8, 5, 4, 3), 3) == (inside("none", "08,05,03,04=3.txt"), [], "")
+
+
+def test_a_smaller_wheel_takes_the_place_of_the_one_kept_in_the_folder_for_its_range(tmp_path, capsys):
+    results = tmp_path / "results"
+    six, nine = results / "v=6", results / "v=9"
+    six.mkdir(parents=True)
+    nine.mkdir()
+    # Every pair of six numbers but one: a wheel of 6/2/2/3 with more lines than are needed.
+    larger = six / "06,02,02,03=14.txt"
+    larger.write_text(cli.format_result(6, 2, 3, 2, list(itertools.combinations(range(6), 2))[1:], 1.0))
+    six_arguments = ["6", "2", "2", "3", "--no-report", "--results", str(results)]
+    assert cli.main(six_arguments + ["--weighted"]) == 0
+    said = capsys.readouterr().out
+    assert f"Starting from the 14 lines saved in {larger}" in said
+    # The smaller wheel takes its place: the folder holds that wheel alone, and nothing is written elsewhere.
+    smaller = cli.saved_wheel_path(str(results), (6, 2, 3, 2))
+    assert os.listdir(six) == [os.path.basename(smaller)] and os.path.dirname(smaller) == str(six)
+    assert f"It takes the place of {larger}, now removed." in said
+    assert 6 <= len(cli.load_saved_wheel(smaller, 6, 2)[0]) < 14
+    assert sorted(os.listdir(results)) == ["v=6", "v=9"]
+    # A wheel no search can make smaller: the run is noted in the file where it is,
+    # and a report is added to it there.
+    least = nine / "09,02,02,04=9.txt"
+    least.write_text(cli.format_result(9, 2, 4, 2, engine_module.paired_lines(9, 2, 2, 4), 1.0))
+    nine_arguments = ["9", "2", "2", "4", "--results", str(results)]
+    assert cli.main(nine_arguments + ["--weighted", "--no-report"]) == 0
+    assert f"the run is noted in {least}" in capsys.readouterr().out
+    assert cli.main(nine_arguments + ["--report"]) == 0
+    assert f"Report added to {least}" in capsys.readouterr().out
+    # Built again, it comes to no fewer lines: that wheel is saved in the results directory
+    # itself, for comparison, and the wheel kept stays as it is.
+    kept = least.read_text()
+    assert cli.main(nine_arguments + ["--overwrite", "--no-report"]) == 0
+    assert f"The wheel kept in {least} has no more lines (9) and stays as it is." in capsys.readouterr().out
+    assert os.listdir(nine) == ["09,02,02,04=9.txt"] and least.read_text() == kept
+    assert sorted(os.listdir(results)) == ["09,02,02,04=9.txt", "v=6", "v=9"]
+    # A wheel with none kept for its numbers goes in the results directory itself.
+    assert cli.main(["8", "2", "2", "3", "--no-report", "--results", str(results)]) == 0
+    assert sorted(os.listdir(results)) == ["08,02,02,03=12.txt", "09,02,02,04=9.txt", "v=6", "v=9"]
+
+
+def test_a_trial_smaller_than_the_wheel_kept_is_carried_on_from_and_a_reference_wheel_never_takes_its_place(
+    tmp_path, capsys
+):
+    results = tmp_path / "results"
+    nine, reference = results / "v=9", results / "reference"
+    nine.mkdir(parents=True)
+    reference.mkdir()
+    # 9/2/2/4 with three lines more than are needed is the wheel kept; a trial in the
+    # results directory itself has two more than are needed.
+    least = engine_module.paired_lines(9, 2, 2, 4)
+    kept = nine / "09,02,02,04=12.txt"
+    kept.write_text(cli.format_result(9, 2, 4, 2, sorted(least + [(0, 3), (0, 4), (0, 5)]), 1.0))
+    trial = results / "09,02,02,04=11.txt"
+    trial.write_text(cli.format_result(9, 2, 4, 2, sorted(least + [(0, 3), (0, 4)]), 1.0))
+    # The reference wheel is smaller than both. What comes of a run started from it is not
+    # this program's own work, so it is saved in the results directory itself.
+    (reference / "09,02,02,04=9.txt").write_text(cli.format_result(9, 2, 4, 2, least, 1.0))
+    arguments = ["9", "2", "2", "4", "--no-report", "--results", str(results)]
+    assert cli.main(arguments + ["--reference", "--no-rebuild"]) == 0
+    said = capsys.readouterr().out
+    assert f"The wheel kept in {kept} (12 lines) stays as it is: this one comes from a reference wheel." in said
+    assert os.listdir(nine) == ["09,02,02,04=12.txt"] and (results / "09,02,02,04=9.txt").is_file()
+    # Without it, the smallest wheel saved is the one carried on from: the trial. The
+    # smaller wheel made from it takes the place of the wheel kept; the trial stays.
+    os.remove(results / "09,02,02,04=9.txt")
+    shutil.rmtree(reference)
+    assert cli.main(arguments + ["--weighted"]) == 0
+    said = capsys.readouterr().out
+    assert f"Starting from the 11 lines saved in {trial}" in said
+    assert f"It takes the place of {kept}, now removed." in said
+    made = cli.saved_wheel_path(str(results), (9, 2, 4, 2))
+    assert os.listdir(nine) == [os.path.basename(made)] and len(cli.load_saved_wheel(made, 9, 2)[0]) < 11
+    assert sorted(os.listdir(results)) == ["09,02,02,04=11.txt", "v=9"]
+
+
 def test_one_more_number_is_the_lowest_not_held():
     lines = np.array([[0, 1, 2], [0, 2, 5], [1, 2, 3]], dtype=np.uint8)
     assert compose_module._with_one_more(lines).tolist() == [[0, 1, 2, 3], [0, 1, 2, 5], [0, 1, 2, 3]]
@@ -2276,6 +2419,22 @@ def test_compose_saves_a_wheel_the_program_reads(tmp_path, capsys):
     assert cli.cover_after_each_line((20, 6, 4, 8), tickets)[-1] == 100.0
     with open(path) as file:
         assert "Made from smaller wheels" in file.read()
+    # Kept in the folder for its range and made again, it comes to the same lines: the
+    # wheel kept stays, and the one made now is saved in the results directory itself.
+    folder = tmp_path / "v=20"
+    folder.mkdir()
+    name = os.path.basename(path)
+    shutil.copy(path, str(folder))
+    assert compose_module.main(["20", "6", "4", "8", "--results", results]) == 0
+    assert "has no more lines" in capsys.readouterr().out
+    assert sorted(os.listdir(results)) == [name, "v=20"] and os.listdir(folder) == [name]
+    # A wheel kept with more lines gives way to it: the folder holds the smaller wheel alone.
+    larger = folder / "20,06,04,08=9999.txt"
+    os.replace(folder / name, larger)
+    os.remove(path)
+    assert compose_module.main(["20", "6", "4", "8", "--results", results]) == 0
+    assert f"It takes the place of {larger}, now removed." in capsys.readouterr().out
+    assert os.listdir(results) == ["v=20"] and os.listdir(folder) == [name]
 
 
 def test_compose_adds_a_coverage_report_when_asked(tmp_path, capsys):
@@ -2370,6 +2529,19 @@ def test_parts_builds_the_smaller_wheels_and_puts_the_wheel_together(tmp_path, c
     assert parts
     with open(os.path.join(results, parts[0])) as file:
         assert "--symmetric --weighted --symmetric-seconds 1 " in report_module.saved_commands(file.read())[0]
+    # Moved to folders for their ranges (v=5, v=6, ...) the smaller wheels are drawn on as
+    # they were: none is built again, and the wheel is the one made before.
+    moved = tmp_path / "moved"
+    for name in parts:
+        folder = moved / f"v={int(name[:2])}"
+        folder.mkdir(parents=True, exist_ok=True)
+        shutil.copy(os.path.join(results, name), folder)
+    assert cli.main(arguments[:-1] + [str(moved)]) == 0
+    said = capsys.readouterr().out
+    assert "Building the smaller wheel" not in said and "From smaller wheels:" in said
+    assert [name for name in os.listdir(moved) if not name.startswith("v=")] == [os.path.basename(path)]
+    assert sum(len(os.listdir(moved / name)) for name in os.listdir(moved) if name.startswith("v=")) == len(parts)
+    assert cli.load_saved_wheel(cli.saved_wheel_path(str(moved), (16, 5, 8, 4)), 16, 5)[0] == tickets
     with pytest.raises(SystemExit):
         cli.main(["16", "5", "4", "8", "--parts", "--symmetric", "--results", results])
 

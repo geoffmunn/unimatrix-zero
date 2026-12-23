@@ -5,7 +5,10 @@
 The wheel is written to ``results/RANGE,LINE_LENGTH,GUARANTEE,PICKED=LINES.txt``
 (two digits each, as in ``20,10,09,10=3080.txt`` for 20 10 9 10), so a smaller wheel found
 later is saved beside the one before it, and the smallest saved is the one
-later commands work on.  A ``Wheel RANGE LINE_LENGTH PICKED GUARANTEE.txt`` of
+later commands work on.  Saved wheels are read from the results directory and
+from the folders in it named for a range (``results/v=10``), which hold the one
+wheel kept for each set of numbers: a smaller wheel takes its place there (see
+place_to_save).  A ``Wheel RANGE LINE_LENGTH PICKED GUARANTEE.txt`` of
 earlier versions is still read.  The file is in the layout the earlier Unimatrix Zero generator used: a header, one
 numbered line per wheel line with the cover reached so far, and a footer.
 A coverage report (see report.py) is added below it; ``--report`` adds or
@@ -46,7 +49,7 @@ from .symmetric import (
 from .report import (
     COMMANDS_HEADING, REPORT_MARKER, CoverageReport, attach_report, build_report, command_line,
     commands_section, quick_report,
-    format_report, read_result, saved_commands, shown_percent,
+    format_report, range_folders, read_result, saved_commands, shown_percent, wheel_folders,
 )
 
 RESULTS_DIRECTORY = "results"
@@ -82,20 +85,72 @@ def earlier_file_name(number_range: int, line_length: int, picked: int, guarante
     return f"Wheel {number_range} {line_length} {picked} {guarantee}.txt"
 
 
-def saved_wheel_path(directory: str, wheel: tuple[int, int, int, int]) -> Optional[str]:
-    """The file of the smallest wheel saved in directory for these numbers,
-    going by the line counts in the names; failing any, the file an earlier
-    version saved; None if there is neither."""
+def _named_wheels(folders: Sequence[str], wheel: tuple[int, int, int, int]) -> list[tuple[int, int, str]]:
+    """The files in the folders that are named as wheels for these numbers: the
+    lines each says it has, the place of its folder among them, and its path."""
     named = re.compile(re.escape(_stem(*wheel)) + r"=(\d+)\.txt$")
-    try:
-        counts = [(int(found.group(1)), name) for name in os.listdir(directory)
-                  if (found := named.match(name))]
-    except OSError:
-        return None
-    if counts:
-        return os.path.join(directory, min(counts)[1])
-    earlier = os.path.join(directory, earlier_file_name(*wheel))
-    return earlier if os.path.isfile(earlier) else None
+    found = []
+    for place, folder in enumerate(folders):
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        found.extend((int(match.group(1)), place, os.path.join(folder, name))
+                     for name in names if (match := named.match(name)))
+    return found
+
+
+def saved_wheel_path(directory: str, wheel: tuple[int, int, int, int]) -> Optional[str]:
+    """The file of the smallest wheel saved for these numbers in directory or
+    in a folder inside it named for a range (v=10: see report.wheel_folders),
+    going by the line counts in the names, and of two as small the one in such
+    a folder; failing any, the file an earlier version saved; None if there is
+    neither."""
+    folders = wheel_folders(directory)
+    found = _named_wheels(folders, wheel)
+    if found:
+        return min(found)[2]
+    earlier = (os.path.join(folder, earlier_file_name(*wheel)) for folder in folders)
+    return next((path for path in earlier if os.path.isfile(path)), None)
+
+
+def kept_wheel(directory: str, wheel: tuple[int, int, int, int]) -> Optional[tuple[int, str]]:
+    """The wheel kept for these numbers in a folder for a range inside directory
+    (v=10: see report.range_folders): the lines its name says it has, and its
+    file.  None if no such folder holds one."""
+    found = _named_wheels(range_folders(directory), wheel)
+    return (min(found)[0], min(found)[2]) if found else None
+
+
+def place_to_save(
+    directory: str, wheel: tuple[int, int, int, int], lines: int, own: bool = True
+) -> tuple[str, list[str], str]:
+    """Where a wheel of `lines` lines is saved: its file, the files to remove once
+    it is written, and a note to print ("" for none).
+
+    A folder for a range holds the one wheel kept for each set of numbers.  A
+    smaller wheel takes its place: it is saved in that folder, and the files there
+    for the same numbers are removed.  Every other wheel is saved in the directory
+    itself and takes the place of nothing: one with no wheel kept for its numbers,
+    one no smaller than the wheel kept, and (own False) one that is not this
+    program's own work, having come from a reference wheel."""
+    name = result_file_name(*wheel, lines)
+    kept = kept_wheel(directory, wheel)
+    if kept is None:
+        return os.path.join(directory, name), [], ""
+    kept_lines, kept_path = kept
+    if lines >= kept_lines:
+        note = f"The wheel kept in {kept_path} has no more lines ({kept_lines}) and stays as it is."
+    elif not own:
+        note = (f"The wheel kept in {kept_path} ({kept_lines} lines) stays as it is: "
+                "this one comes from a reference wheel.")
+    else:
+        folder = os.path.dirname(kept_path)
+        replaced = [path for _, _, path in sorted(_named_wheels([folder], wheel))]
+        return os.path.join(folder, name), replaced, (
+            "It takes the place of " + " and ".join(replaced) + ", now removed."
+        )
+    return os.path.join(directory, name), [], note
 
 
 def format_duration(seconds: float) -> str:
@@ -557,7 +612,10 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--results", default=RESULTS_DIRECTORY, metavar="DIRECTORY",
-        help="directory the wheel is saved in (default: %(default)s)",
+        help="directory the wheel is saved in (default: %(default)s). Saved wheels are read from it "
+        "and from the folders in it named for a range (v=10), which hold the one wheel kept for each "
+        "set of numbers: a smaller wheel takes the place of the one kept, and any other wheel is "
+        "saved in the directory itself",
     )
     options = parser.parse_args(arguments)
     try:
@@ -746,15 +804,21 @@ def large_build(wheel: tuple[int, int, int, int], options: argparse.Namespace, c
                   "give no fewer." + (" Build the smaller wheels listed above and run this again." if worth else ""))
             return 0
         os.makedirs(options.results, exist_ok=True)
-        path = os.path.join(options.results, result_file_name(*wheel, lines))
+        # In place of the wheel kept for these numbers, if it is smaller (see place_to_save).
+        path, replaced, placed = place_to_save(
+            options.results, wheel, lines, own=not compose.draws_on_reference(plan, options.results)
+        )
         written = compose.write_wheel(
             plan, path, lambda: time.perf_counter() - started, note=print, command=command
         )
+        _remove(*replaced)
     except compose.ComposeError as error:
         print(f"Cannot make this wheel: {error}")
         return 1
     print(f"Total lines: {written}")
     print(f"Written to file {path}")
+    if placed:
+        print(placed)
     print("No coverage report, and no search for a smaller wheel: there are too many draws to look at. "
           "The wheel is complete by the way it is put together.")
     return 0
@@ -1244,12 +1308,16 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         report = checked[1] if checked is not None and checked[0] == tickets else build_report(*wheel, tickets)
         text = attach_report(text, report)
         print(format_report(report))
-    # Saved under its line count, so a wheel saved before stays beside it.
-    path = os.path.join(options.results, result_file_name(*wheel, len(tickets)))
+    # Saved under its line count, so a wheel saved before in the results directory stays
+    # beside it; the wheel kept in a folder for its range gives way to a smaller one that
+    # is this program's own work (see place_to_save).
     os.makedirs(options.results, exist_ok=True)
+    path, replaced, placed = place_to_save(options.results, wheel, len(tickets), own=not reference)
     with open(path, "w") as file:
         file.write(text)
-    _remove(partial, earlier_partial)
+    _remove(partial, earlier_partial, *replaced)
     print(f"Total lines: {len(tickets)}")
     print(f"Written to file {path}")
+    if placed:
+        print(placed)
     return 0

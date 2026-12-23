@@ -17,7 +17,7 @@ and it is complete by that argument alone.
 
 The smaller wheels are made the same way, down to wheels of one line, wheels
 of lines with no number in common, and the wheels saved in the results
-directory.  Those are the part worth working on: the better the saved wheels,
+directory (and the folders in it named for a range: results/v=10).  Those are the part worth working on: the better the saved wheels,
 the smaller the wheel made from them.  --plan lists the wheels that would
 help most if they were built and saved first.
 
@@ -40,7 +40,7 @@ import numpy as np
 
 from . import __version__
 from .engine import EngineError, minimum_lines, validate_parameters
-from .report import command_line, commands_section, saved_commands
+from .report import command_line, commands_section, saved_commands, wheel_folders
 
 RESULTS_DIRECTORY = "results"
 REFERENCE_DIRECTORY = "reference"
@@ -69,9 +69,13 @@ class ComposeError(Exception):
 def saved_wheels(directory: str, reference: bool = True) -> dict[Wheel, tuple[int, str]]:
     """The smallest wheel saved for each set of numbers in the directory and
     (unless reference is False) its reference directory, by the names of the
-    files: lines and path."""
+    files: lines and path.  Each is read with the folders inside it that are
+    named for a range (v=10: see report.wheel_folders); of two wheels as small
+    the one met first is taken, a folder for a range before the directory itself."""
     found: dict[Wheel, tuple[int, str]] = {}
-    folders = (directory, os.path.join(directory, REFERENCE_DIRECTORY)) if reference else (directory,)
+    folders = wheel_folders(directory)
+    if reference:
+        folders += wheel_folders(os.path.join(directory, REFERENCE_DIRECTORY))
     for folder in folders:
         try:
             names = sorted(os.listdir(folder))
@@ -85,6 +89,13 @@ def saved_wheels(directory: str, reference: bool = True) -> dict[Wheel, tuple[in
                 if lines < found.get(wheel, (NONE, ""))[0]:
                     found[wheel] = (lines, os.path.join(folder, name))
     return found
+
+
+def draws_on_reference(plan: "Plan", directory: str) -> bool:
+    """Whether a saved wheel the plan draws on is in the reference directory of
+    the results directory: the wheel is then not this program's work alone."""
+    reference = os.path.join(os.path.abspath(directory), REFERENCE_DIRECTORY, "")
+    return any(os.path.abspath(path).startswith(reference) for path in plan.saved_used())
 
 
 def read_lines(path: str, wheel: Wheel) -> np.ndarray:
@@ -421,11 +432,6 @@ def _name(wheel: Wheel) -> str:
     return f"{number_range}/{line_length}/{guarantee}/{picked}"
 
 
-def result_file_name(wheel: Wheel, lines: int) -> str:
-    number_range, line_length, picked, guarantee = wheel
-    return f"{number_range:02d},{line_length:02d},{guarantee:02d},{picked:02d}={lines}.txt"
-
-
 def commands_behind(plan: Plan, command: str) -> list[str]:
     """The commands that make the planned wheel from nothing: those recorded
     in the saved wheels it draws on, each once, then the command itself.  A
@@ -522,8 +528,9 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                         help=f"leave out the wheels in the {REFERENCE_DIRECTORY} directory inside "
                         "the results directory: only wheels this program built are drawn on")
     parser.add_argument("--results", default=RESULTS_DIRECTORY, metavar="DIRECTORY",
-                        help="directory the smaller wheels are read from and the wheel is saved "
-                        "in (default: %(default)s)")
+                        help="directory the smaller wheels are read from, with the folders in it "
+                        "named for a range (v=10), and the wheel is saved in (default: %(default)s); "
+                        "a wheel smaller than the one kept in such a folder takes its place there")
     parser.add_argument("--report", action="store_true",
                         help="add a coverage report to the saved wheel, as a built wheel has: "
                         "every draw is then looked at, which takes minutes for a wheel with "
@@ -563,18 +570,24 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         for row in worth_rows(hoped):
             print(row)
         return 0
+    # Imported here: the command line draws on this module for wheels made from smaller ones.
+    from .cli import _remove, _report_saved_wheel, place_to_save
     os.makedirs(options.results, exist_ok=True)
-    path = os.path.join(options.results, result_file_name(wheel, lines))
+    # In place of the wheel kept for these numbers, if it is smaller (see cli.place_to_save).
+    path, replaced, placed = place_to_save(
+        options.results, wheel, lines, own=not draws_on_reference(plan, options.results)
+    )
     try:
         written = write_wheel(plan, path, lambda: time.perf_counter() - started, note=print,
                               command=command)
     except ComposeError as error:
         print(f"Cannot make this wheel: {error}")
         return 1
+    _remove(*replaced)
     print(f"{written} lines saved to {path}")
+    if placed:
+        print(placed)
     if options.report:
-        # Imported here: the command line draws on this module's file names.
-        from .cli import _report_saved_wheel
         return _report_saved_wheel(path, options.results, wheel)
     return 0
 

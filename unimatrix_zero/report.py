@@ -17,6 +17,7 @@ it took hours.  Otherwise every line is counted against every combination.
 from __future__ import annotations
 
 import itertools
+import os
 import re
 from dataclasses import dataclass, field
 from math import comb
@@ -228,6 +229,33 @@ def commands_section(commands: Sequence[str]) -> list[str]:
     if not commands:
         return []
     return [COMMANDS_HEADING, *(f"  {number}: {command}" for number, command in enumerate(commands, start=1))]
+
+
+# A folder inside a results directory that holds the wheels kept for one range: v=10.
+_RANGE_FOLDER = re.compile(r"v=(\d+)", re.IGNORECASE)
+
+
+def range_folders(directory: str) -> list[str]:
+    """The folders inside a results directory that are named for a range (v=9,
+    v=10, ...), the lowest range first.  Each holds the one wheel kept for every
+    set of numbers of its range; the directory itself holds everything else:
+    wheels not kept yet, trials, and wheels saved for comparison."""
+    try:
+        named = sorted(
+            (int(found.group(1)), name) for name in os.listdir(directory)
+            if (found := _RANGE_FOLDER.fullmatch(name)) and os.path.isdir(os.path.join(directory, name))
+        )
+    except OSError:
+        named = []
+    return [os.path.join(directory, name) for _, name in named]
+
+
+def wheel_folders(directory: str) -> list[str]:
+    """Where the wheels saved in a results directory are looked for: its
+    folders for a range (see range_folders), then the directory itself.  A
+    wheel is known by the name of its file, whichever of them it is in; no
+    other folder is looked in."""
+    return [*range_folders(directory), directory]
 
 
 def shown_percent(percent: float) -> float:
