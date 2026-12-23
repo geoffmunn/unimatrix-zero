@@ -1,0 +1,47 @@
+Unimatrix Zero
+Version: 1.1.0
+
+Range: 6
+Line length: 4
+Picked: 5
+Cover: 4
+
+*****
+1 (33.33%): 1 2 3 4
+2 (66.67%): 1 2 5 6
+3 (100.0%): 3 4 5 6
+*****
+Total number of lines: 3
+Time taken: 1.16 seconds
+Commands (the version each ran under in brackets):
+  1: [1.1.0] python -m unimatrix_zero 6 4 4 5 --auto
+*****
+Coverage report (version: 1.1.0)
+
+Guarantee MET: at least 4 right on one line when 5 numbers are picked from 1 to 6, for all 6 combinations.
+
+Hits   | Tested | Covered | Percent | Most hits | Fewest hits | Average hits |
+------------------------------------------------------------------------------
+2 if 2 | 15     | 15      | 100.00  | 2         | 1           | 1.20         |
+2 if 3 | 20     | 20      | 100.00  | 3         | 2           | 2.40         |
+3 if 3 | 20     | 12      | 60.00   | 1         | 0           | 0.60         |
+2 if 4 | 15     | 15      | 100.00  | 3         | 3           | 3.00         |
+3 if 4 | 15     | 15      | 100.00  | 2         | 1           | 1.80         |
+4 if 4 | 15     | 3       | 20.00   | 1         | 0           | 0.20         |
+2 if 5 | 6      | 6       | 100.00  | 3         | 3           | 3.00         |
+3 if 5 | 6      | 6       | 100.00  | 3         | 3           | 3.00         |
+4 if 5 | 6      | 6       | 100.00  | 1         | 1           | 1.00         |
+------------------------------------------------------------------------------
+
+"A if B": lines with at least A numbers right when B numbers are picked.
+Tested: every combination of B numbers from the range.
+Covered: combinations that have at least one such line.
+Most / Fewest / Average hits: such lines for the best, worst and average combination.
+
+Best line for each combination of 5 picked numbers:
+  4 right: 6 (100.00%)
+
+Lines: 3 (0 repeated)
+No wheel for these numbers can have fewer than 3 lines: this one is as small as possible.
+Lines each number is on (fewest 2, most 2):
+  1:2 2:2 3:2 4:2 5:2 6:2
