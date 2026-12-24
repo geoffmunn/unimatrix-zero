@@ -1,0 +1,44 @@
+Unimatrix Zero
+Version: 1.1.0
+
+Range: 9
+Line length: 6
+Picked: 9
+Cover: 2
+
+*****
+1 (100.0%): 1 2 3 4 5 6
+*****
+Total number of lines: 1
+Time taken: 0 seconds
+Commands (the version each ran under in brackets):
+  1: [1.1.0] python -m unimatrix_zero 9 6 2 9 --auto
+*****
+Coverage report (version: 1.1.0)
+
+Guarantee MET: at least 2 right on one line when 9 numbers are picked from 1 to 9, for all 1 combinations.
+
+Hits   | Tested | Covered | Percent | Most hits | Fewest hits | Average hits |
+------------------------------------------------------------------------------
+2 if 2 | 36     | 15      | 41.67   | 1         | 0           | 0.42         |
+2 if 3 | 84     | 65      | 77.38   | 1         | 0           | 0.77         |
+2 if 4 | 126    | 120     | 95.24   | 1         | 0           | 0.95         |
+2 if 5 | 126    | 126     | 100.00  | 1         | 1           | 1.00         |
+2 if 6 | 84     | 84      | 100.00  | 1         | 1           | 1.00         |
+2 if 7 | 36     | 36      | 100.00  | 1         | 1           | 1.00         |
+2 if 8 | 9      | 9       | 100.00  | 1         | 1           | 1.00         |
+2 if 9 | 1      | 1       | 100.00  | 1         | 1           | 1.00         |
+------------------------------------------------------------------------------
+
+"A if B": lines with at least A numbers right when B numbers are picked.
+Tested: every combination of B numbers from the range.
+Covered: combinations that have at least one such line.
+Most / Fewest / Average hits: such lines for the best, worst and average combination.
+
+Best line for each combination of 9 picked numbers:
+  6 right: 1 (100.00%)
+
+Lines: 1 (0 repeated)
+No wheel for these numbers can have fewer than 1 lines: this one is as small as possible.
+Lines each number is on (fewest 0, most 1):
+  1:1 2:1 3:1 4:1 5:1 6:1 7:0 8:0 9:0

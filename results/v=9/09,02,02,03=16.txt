@@ -1,0 +1,55 @@
+Unimatrix Zero
+Version: 1.1.0
+
+Range: 9
+Line length: 2
+Picked: 3
+Cover: 2
+
+*****
+1 (8.33%): 1 2
+2 (15.48%): 1 3
+3 (21.43%): 1 4
+4 (26.19%): 1 5
+5 (33.33%): 2 3
+6 (39.29%): 2 4
+7 (44.05%): 2 5
+8 (50.0%): 3 4
+9 (54.76%): 3 5
+10 (59.52%): 4 5
+11 (67.86%): 6 7
+12 (75.0%): 6 8
+13 (80.95%): 6 9
+14 (88.1%): 7 8
+15 (94.05%): 7 9
+16 (100.0%): 8 9
+*****
+Total number of lines: 16
+Time taken: 0 seconds
+Optimisation runs:
+  1: built as 16 lines, every two numbers within each of 2 groups of the numbers: no wheel can have fewer lines
+Commands (the version each ran under in brackets):
+  1: [1.1.0] python -m unimatrix_zero 9 2 2 3 --auto
+*****
+Coverage report (version: 1.1.0)
+
+Guarantee MET: at least 2 right on one line when 3 numbers are picked from 1 to 9, for all 84 combinations.
+
+Hits   | Tested | Covered | Percent | Most hits | Fewest hits | Average hits |
+------------------------------------------------------------------------------
+2 if 2 | 36     | 16      | 44.44   | 1         | 0           | 0.44         |
+2 if 3 | 84     | 84      | 100.00  | 3         | 1           | 1.33         |
+------------------------------------------------------------------------------
+
+"A if B": lines with at least A numbers right when B numbers are picked.
+Tested: every combination of B numbers from the range.
+Covered: combinations that have at least one such line.
+Most / Fewest / Average hits: such lines for the best, worst and average combination.
+
+Best line for each combination of 3 picked numbers:
+  2 right: 84 (100.00%)
+
+Lines: 16 (0 repeated)
+No wheel for these numbers can have fewer than 16 lines: this one is as small as possible.
+Lines each number is on (fewest 3, most 4):
+  1:4 2:4 3:4 4:4 5:4 6:3 7:3 8:3 9:3
