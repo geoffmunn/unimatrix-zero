@@ -1,0 +1,42 @@
+Unimatrix Zero
+Version: 1.1.0
+
+Range: 9
+Line length: 3
+Picked: 4
+Cover: 2
+
+*****
+1 (40.48%): 1 2 3
+2 (73.81%): 4 5 6
+3 (100.0%): 7 8 9
+*****
+Total number of lines: 3
+Time taken: 0 seconds
+Commands (the version each ran under in brackets):
+  1: [1.1.0] python -m unimatrix_zero 9 3 2 4 --auto
+*****
+Coverage report (version: 1.1.0)
+
+Guarantee MET: at least 2 right on one line when 4 numbers are picked from 1 to 9, for all 126 combinations.
+
+Hits   | Tested | Covered | Percent | Most hits | Fewest hits | Average hits |
+------------------------------------------------------------------------------
+2 if 2 | 36     | 9       | 25.00   | 1         | 0           | 0.25         |
+2 if 3 | 84     | 57      | 67.86   | 1         | 0           | 0.68         |
+2 if 4 | 126    | 126     | 100.00  | 2         | 1           | 1.21         |
+------------------------------------------------------------------------------
+
+"A if B": lines with at least A numbers right when B numbers are picked.
+Tested: every combination of B numbers from the range.
+Covered: combinations that have at least one such line.
+Most / Fewest / Average hits: such lines for the best, worst and average combination.
+
+Best line for each combination of 4 picked numbers:
+  2 right: 108 (85.71%)
+  3 right: 18 (14.29%)
+
+Lines: 3 (0 repeated)
+No wheel for these numbers can have fewer than 3 lines: this one is as small as possible.
+Lines each number is on (fewest 1, most 1):
+  1:1 2:1 3:1 4:1 5:1 6:1 7:1 8:1 9:1

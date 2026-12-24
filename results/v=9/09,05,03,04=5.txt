@@ -1,0 +1,50 @@
+Unimatrix Zero
+Version: 1.1.0
+
+Range: 9
+Line length: 5
+Picked: 4
+Cover: 3
+
+*****
+1 (35.71%): 1 2 3 4 5
+2 (50.0%): 1 2 3 4 6
+3 (59.52%): 1 2 3 4 7
+4 (64.29%): 1 2 3 4 8
+5 (100.0%): 5 6 7 8 9
+*****
+Total number of lines: 5
+Time taken: 3 hours, 16 minutes, 16 seconds
+Optimisation runs:
+  1: 5 to 5 lines in 5 minutes, 0 seconds (30 seconds per attempt, stop after 10 failed attempts)
+  2: 5 to 5 lines in 1.42 seconds (weighted searches, effort 1, seed 2)
+  3: 5 to 5 lines in 2 hours, 40 minutes, 43 seconds (swap search, effort 1, seed 2)
+Commands (the version each ran under in brackets):
+  1: [1.1.0] python -m unimatrix_zero 9 5 3 4 --auto
+*****
+Coverage report (version: 1.1.0)
+
+Guarantee MET: at least 3 right on one line when 4 numbers are picked from 1 to 9, for all 126 combinations.
+
+Hits   | Tested | Covered | Percent | Most hits | Fewest hits | Average hits |
+------------------------------------------------------------------------------
+2 if 2 | 36     | 32      | 88.89   | 4         | 0           | 1.39         |
+2 if 3 | 84     | 84      | 100.00  | 4         | 1           | 2.98         |
+3 if 3 | 84     | 38      | 45.24   | 4         | 0           | 0.60         |
+2 if 4 | 126    | 126     | 100.00  | 5         | 1           | 4.17         |
+3 if 4 | 126    | 126     | 100.00  | 4         | 1           | 1.79         |
+------------------------------------------------------------------------------
+
+"A if B": lines with at least A numbers right when B numbers are picked.
+Tested: every combination of B numbers from the range.
+Covered: combinations that have at least one such line.
+Most / Fewest / Average hits: such lines for the best, worst and average combination.
+
+Best line for each combination of 4 picked numbers:
+  3 right: 104 (82.54%)
+  4 right: 22 (17.46%)
+
+Lines: 5 (0 repeated)
+No wheel for these numbers can have fewer than 3 lines (a floor from counting, not necessarily reachable).
+Lines each number is on (fewest 1, most 4):
+  1:4 2:4 3:4 4:4 5:2 6:2 7:2 8:2 9:1
