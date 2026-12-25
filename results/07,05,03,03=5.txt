@@ -1,0 +1,43 @@
+Unimatrix Zero
+Version: 1.1.0
+
+Range: 7
+Line length: 5
+Picked: 3
+Cover: 3
+
+*****
+1 (28.57%): 1 2 3 4 5
+2 (45.71%): 1 2 3 4 6
+3 (62.86%): 1 2 3 4 7
+4 (82.86%): 1 3 5 6 7
+5 (100.0%): 2 4 5 6 7
+*****
+Total number of lines: 5
+Time taken: 0.43 seconds
+Commands (the version each ran under in brackets):
+  1: [1.1.0] python -m unimatrix_zero 7 5 3 3 --auto
+*****
+Coverage report (version: 1.1.0)
+
+Guarantee MET: at least 3 right on one line when 3 numbers are picked from 1 to 7, for all 35 combinations.
+
+Hits   | Tested | Covered | Percent | Most hits | Fewest hits | Average hits |
+------------------------------------------------------------------------------
+2 if 2 | 21     | 21      | 100.00  | 4         | 2           | 2.38         |
+2 if 3 | 35     | 35      | 100.00  | 5         | 2           | 4.29         |
+3 if 3 | 35     | 35      | 100.00  | 3         | 1           | 1.43         |
+------------------------------------------------------------------------------
+
+"A if B": lines with at least A numbers right when B numbers are picked.
+Tested: every combination of B numbers from the range.
+Covered: combinations that have at least one such line.
+Most / Fewest / Average hits: such lines for the best, worst and average combination.
+
+Best line for each combination of 3 picked numbers:
+  3 right: 35 (100.00%)
+
+Lines: 5 (0 repeated)
+No wheel for these numbers can have fewer than 5 lines: this one is as small as possible.
+Lines each number is on (fewest 3, most 4):
+  1:4 2:4 3:4 4:4 5:3 6:3 7:3
