@@ -1,5 +1,5 @@
 Unimatrix Zero
-Version: 1.0.0
+Version: 1.1.0
 
 Range: 8
 Line length: 4
@@ -28,6 +28,7 @@ Optimisation runs:
   1: 14 to 14 lines in 0.01 seconds (weighted searches, effort 1, seed 2)
 Commands (the version each ran under in brackets):
   1: [1.0.0] python -m unimatrix_zero 8 4 4 5 --symmetric --symmetric-seconds 10 --weighted
+  2: [1.1.0] python -m unimatrix_zero 8 4 4 5 --auto
 *****
 Coverage report (version: 1.0.0)
 
