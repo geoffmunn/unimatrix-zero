@@ -1,0 +1,59 @@
+Unimatrix Zero
+Version: 1.1.0
+
+Range: 8
+Line length: 7
+Picked: 7
+Cover: 6
+
+*****
+1 (100.0%): 1 2 3 4 5 6 7
+*****
+Total number of lines: 1
+Time taken: 0 seconds
+Optimisation runs:
+  1: built as One line with no number in common: no wheel can have fewer lines
+Commands (the version each ran under in brackets):
+  1: [1.1.0] python -m unimatrix_zero 8 7 6 7 --auto
+*****
+Coverage report (version: 1.1.0)
+
+Guarantee MET: at least 6 right on one line when 7 numbers are picked from 1 to 8, for all 8 combinations.
+
+Hits   | Tested | Covered | Percent | Most hits | Fewest hits | Average hits |
+------------------------------------------------------------------------------
+2 if 2 | 28     | 21      | 75.00   | 1         | 0           | 0.75         |
+2 if 3 | 56     | 56      | 100.00  | 1         | 1           | 1.00         |
+3 if 3 | 56     | 35      | 62.50   | 1         | 0           | 0.62         |
+2 if 4 | 70     | 70      | 100.00  | 1         | 1           | 1.00         |
+3 if 4 | 70     | 70      | 100.00  | 1         | 1           | 1.00         |
+4 if 4 | 70     | 35      | 50.00   | 1         | 0           | 0.50         |
+2 if 5 | 56     | 56      | 100.00  | 1         | 1           | 1.00         |
+3 if 5 | 56     | 56      | 100.00  | 1         | 1           | 1.00         |
+4 if 5 | 56     | 56      | 100.00  | 1         | 1           | 1.00         |
+5 if 5 | 56     | 21      | 37.50   | 1         | 0           | 0.38         |
+2 if 6 | 28     | 28      | 100.00  | 1         | 1           | 1.00         |
+3 if 6 | 28     | 28      | 100.00  | 1         | 1           | 1.00         |
+4 if 6 | 28     | 28      | 100.00  | 1         | 1           | 1.00         |
+5 if 6 | 28     | 28      | 100.00  | 1         | 1           | 1.00         |
+6 if 6 | 28     | 7       | 25.00   | 1         | 0           | 0.25         |
+2 if 7 | 8      | 8       | 100.00  | 1         | 1           | 1.00         |
+3 if 7 | 8      | 8       | 100.00  | 1         | 1           | 1.00         |
+4 if 7 | 8      | 8       | 100.00  | 1         | 1           | 1.00         |
+5 if 7 | 8      | 8       | 100.00  | 1         | 1           | 1.00         |
+6 if 7 | 8      | 8       | 100.00  | 1         | 1           | 1.00         |
+------------------------------------------------------------------------------
+
+"A if B": lines with at least A numbers right when B numbers are picked.
+Tested: every combination of B numbers from the range.
+Covered: combinations that have at least one such line.
+Most / Fewest / Average hits: such lines for the best, worst and average combination.
+
+Best line for each combination of 7 picked numbers:
+  6 right: 7 (87.50%)
+  7 right: 1 (12.50%)
+
+Lines: 1 (0 repeated)
+No wheel for these numbers can have fewer than 1 lines: this one is as small as possible.
+Lines each number is on (fewest 0, most 1):
+  1:1 2:1 3:1 4:1 5:1 6:1 7:1 8:0

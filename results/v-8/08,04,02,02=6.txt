@@ -1,0 +1,21 @@
+Unimatrix Zero
+Version: 1.1.0
+
+Range: 8
+Line length: 4
+Picked: 2
+Cover: 2
+
+*****
+1 (21.43%): 1 2 3 4
+2 (39.29%): 1 4 5 8
+3 (57.14%): 1 4 6 7
+4 (71.43%): 2 3 5 8
+5 (85.71%): 2 3 6 7
+6 (100.0%): 5 6 7 8
+*****
+Total number of lines: 6
+Time taken: 3.83 seconds
+Commands (the version each ran under in brackets):
+  1: [1.1.0] python -m unimatrix_zero 8 4 2 2 --symmetric --weighted --symmetric-seconds 30 --seed 2 --no-report
+  2: [1.1.0] python -m unimatrix_zero 8 4 2 2 --auto
