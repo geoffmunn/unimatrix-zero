@@ -33,7 +33,7 @@ import os
 import re
 import sys
 import time
-from math import comb
+from math import ceil, comb
 from typing import Callable, Iterator, Optional, Sequence
 
 import numpy as np
@@ -44,6 +44,8 @@ from .report import command_line, commands_section, saved_commands, wheel_folder
 
 RESULTS_DIRECTORY = "results"
 REFERENCE_DIRECTORY = "reference"
+# Inside the results directory: wheels built quickly to plan with (see cli._scout).
+SCOUTED_DIRECTORY = "scouted"
 # A wheel is (range, line length, picked, guarantee) throughout this module.
 Wheel = tuple[int, int, int, int]
 NONE = float("inf")
@@ -67,13 +69,15 @@ class ComposeError(Exception):
 
 
 def saved_wheels(directory: str, reference: bool = True) -> dict[Wheel, tuple[int, str]]:
-    """The smallest wheel saved for each set of numbers in the directory and
-    (unless reference is False) its reference directory, by the names of the
-    files: lines and path.  Each is read with the folders inside it that are
-    named for a range (v=10: see report.wheel_folders); of two wheels as small
-    the one met first is taken, a folder for a range before the directory itself."""
+    """The smallest wheel saved for each set of numbers in the directory, its
+    directory of wheels built quickly to plan with (scouted) and (unless
+    reference is False) its reference directory, by the names of the files:
+    lines and path.  The directory and its reference directory are each read
+    with the folders inside that are named for a range (v=10: see
+    report.wheel_folders); of two wheels as small the one met first is taken:
+    a folder for a range, the directory itself, then the scouted wheels."""
     found: dict[Wheel, tuple[int, str]] = {}
-    folders = wheel_folders(directory)
+    folders = [*wheel_folders(directory), os.path.join(directory, SCOUTED_DIRECTORY)]
     if reference:
         folders += wheel_folders(os.path.join(directory, REFERENCE_DIRECTORY))
     for folder in folders:
@@ -146,10 +150,15 @@ class Plan:
     def __init__(
         self, wheel: Wheel, saved: Optional[dict[Wheel, tuple[int, str]]] = None,
         note: Optional[Callable[[str], None]] = None, guess: bool = False,
+        factor: float = GUESS_FACTOR, most_draws: int = GUESS_DRAWS, most_lines: int = GUESS_LINES,
+        barred: frozenset = frozenset(),
     ) -> None:
         self.wheel = wheel
-        # With guess: wheels taken as built directly (see GUESS_FACTOR), and their lines.
+        # With guess: wheels taken as built directly, and their lines - each at `factor`
+        # times the fewest lines it could have, for wheels of no more than `most_draws`
+        # draws and `most_lines` possible lines that are not `barred`.
         self.guess = guess
+        self.factor, self.most_draws, self.most_lines, self.barred = factor, most_draws, most_lines, barred
         self.guessed: dict[Wheel, int] = {}
         self.range, self.line, self.picked, self.guarantee = wheel
         if not (1 <= self.guarantee <= min(self.line, self.picked) and self.line <= self.range
@@ -238,9 +247,10 @@ class Plan:
             if a <= s and d <= s and j <= min(a, d):
                 table[a, d, j] = self._simple(s, a, d, j)[0]
                 part = (s, a, d, j)
-                if (self.guess and table[a, d, j] > 1 and part != self.wheel and _buildable(part)
-                        and comb(s, d) <= GUESS_DRAWS and comb(s, a) <= GUESS_LINES):
-                    lines = max(2, GUESS_FACTOR * lowest_lines(part))
+                if (self.guess and table[a, d, j] > 1 and part != self.wheel and part not in self.barred
+                        and comb(s, d) <= self.most_draws and comb(s, a) <= self.most_lines
+                        and _buildable(part)):
+                    lines = max(2, ceil(self.factor * lowest_lines(part)))
                     if lines < min(table[a, d, j], self.saved.get(part, (NONE, ""))[0]):
                         table[a, d, j] = self.guessed[part] = lines
         for (number_range, a, d, j), (lines, _) in self.saved.items():
@@ -339,22 +349,20 @@ class Plan:
             rows = (np.arange(how)[:, None] * a + np.arange(a)[None, :]) % s
             yield np.sort(rows, axis=1).astype(np.uint8)
 
-    def worth_building(self, limit: int = 12) -> list[tuple[float, Wheel, int]]:
-        """Wheels in the plan that are made from pairs but could be built
-        directly (with guess: the wheels taken as built), with the share of
-        the final lines that pass through each and their lines in the plan:
-        most used first."""
-        share: dict[Wheel, float] = {}
+    def passes_through(self) -> dict[Wheel, tuple[str, float]]:
+        """The wheels the plan makes the wheel asked for out of that are saved,
+        taken as built ("to build") or made from pairs: how each is made, and
+        how many of the final lines pass through it."""
+        found: dict[Wheel, list] = {}
 
         def follow(wheel: Wheel, lines_through: float) -> None:
             kind, how = self.made_from(wheel)
             if kind == "easier":
                 follow(how, lines_through)
-            elif kind == "to build":
-                share[wheel] = share.get(wheel, 0.0) + lines_through
-            elif kind == "pairs":
-                if not self.guess and wheel != self.wheel and _buildable(wheel):
-                    share[wheel] = share.get(wheel, 0.0) + lines_through
+                return
+            if kind in ("saved", "to build", "pairs"):
+                found.setdefault(wheel, [kind, 0.0])[1] += lines_through
+            if kind == "pairs":
                 for _, _, left, right in how[1]:
                     both = lines_through / self.lines_of(wheel) * self.lines_of(left) * self.lines_of(right)
                     if left[1]:
@@ -363,6 +371,29 @@ class Plan:
                         follow(right, both)
 
         follow(self.wheel, float(self.lines_of()))
+        return {wheel: (kind, through) for wheel, (kind, through) in found.items()}
+
+    def scouted(self, wheel: Wheel) -> bool:
+        """Whether the wheel saved for these numbers is one built quickly to plan with."""
+        hit = self.saved.get(wheel)
+        return hit is not None and os.path.basename(os.path.dirname(hit[1])) == SCOUTED_DIRECTORY
+
+    def to_build(self) -> list[Wheel]:
+        """With guess: the wheels the plan takes as built, most used first."""
+        through = self.passes_through()
+        return sorted((wheel for wheel, (kind, _) in through.items() if kind == "to build"),
+                      key=lambda wheel: (-through[wheel][1], wheel))
+
+    def worth_building(self, limit: int = 12) -> list[tuple[float, Wheel, int]]:
+        """Wheels in the plan that are made from pairs but could be built
+        directly, and those that were only built quickly to plan with (with
+        guess: the wheels taken as built), with the share of the final lines
+        that pass through each and their lines in the plan: most used first."""
+        share = {
+            wheel: through for wheel, (kind, through) in self.passes_through().items()
+            if kind == "to build" or (not self.guess and wheel != self.wheel and (
+                (kind == "pairs" and _buildable(wheel)) or (kind == "saved" and self.scouted(wheel))))
+        }
         # A wheel inside another that is listed adds nothing to the list.
         ranked = sorted(((used / self.lines_of(), wheel, self.lines_of(wheel))
                          for wheel, used in share.items()), key=lambda row: (-row[0], row[1]))
@@ -470,9 +501,13 @@ def worth_rows(plan: Plan) -> list[str]:
         lines = (f"about {part_lines:>8} lines" if plan.guess
                  else f"{part_lines:>9} lines, at least {lowest_lines(part):>7}")
         saved = plan.saved.get(part)
+        mark = ""
+        if saved:
+            mark = (f"  (a quick build of {saved[0]} lines is saved)" if plan.scouted(part)
+                    else f"  (already saved with {saved[0]} lines)")
         rows.append(f"  {share:6.1%}  {lines}:  python -m unimatrix_zero {number_range} {line_length} "
-                    f"{guarantee} {picked}" + (f"  (already saved with {saved[0]} lines)" if saved else ""))
-    if any(part in plan.saved for _, part, _ in worth):
+                    f"{guarantee} {picked}" + mark)
+    if any(part in plan.saved and not plan.scouted(part) for _, part, _ in worth):
         rows.append(f"A wheel marked as already saved has {why}: only one with fewer lines "
                     "than are listed here would make this wheel smaller.")
     return rows

@@ -2546,6 +2546,88 @@ def test_parts_builds_the_smaller_wheels_and_puts_the_wheel_together(tmp_path, c
         cli.main(["16", "5", "4", "8", "--parts", "--symmetric", "--results", results])
 
 
+def test_a_search_can_start_with_draws_covered_already():
+    import numpy as np
+    import unimatrix_zero.engine as engine_module
+    from unimatrix_zero.anneal import shrink
+    parameters = (9, 4, 3, 5)
+    # The draws a line covers, by rank: taken as covered, the line itself is not needed.
+    line = (0, 1, 2, 3)
+    one = engine_module.CoverageEngine(*parameters, track_tables=False)
+    one.add_ticket(line)
+    covered = one._count > 0
+    plain = engine_module.minimum_lines(*parameters)
+    with engine_module.given_cover(*parameters, covered):
+        engine = engine_module.CoverageEngine(*parameters)
+        assert engine.uncovered == comb(9, 5) - covered.sum() == one.uncovered
+        assert engine.add_ticket(line) == 0 and engine.remove_ticket(line) == 0
+        assert engine_module.minimum_lines(*parameters) < plain
+        candidates = np.array(list(itertools.combinations(range(9), 4)))
+    with_line = engine_module.CoverageEngine(*parameters)
+    with_line.add_ticket(line)
+    assert (engine.gains(candidates) == with_line.gains(candidates)).all()
+    with engine_module.given_cover(*parameters, covered):
+        # Full search covers the rest, and a search for a smaller wheel keeps it complete.
+        tickets: list = []
+        generate(parameters, tickets, [], GenerateOptions(), lambda *event: None, lambda: False)
+        assert count_uncovered(*parameters, tickets) == 0
+        smaller = shrink(parameters, tickets, 0.5, rng=np.random.default_rng(1))
+        assert len(smaller) <= len(tickets) and count_uncovered(*parameters, smaller) == 0
+    # Outside, nothing is covered to start with: the lines found are not a wheel alone,
+    # and are one with the line whose draws were given.
+    assert engine_module.CoverageEngine(*parameters).uncovered == comb(9, 5)
+    assert engine_module.minimum_lines(*parameters) == plain
+    assert count_uncovered(*parameters, smaller) > 0
+    assert count_uncovered(*parameters, [line, *smaller]) == 0
+
+
+def test_parts_scouts_the_small_wheels_a_larger_wheel_might_be_put_together_from(tmp_path, capsys, monkeypatch):
+    results = str(tmp_path)
+    scouted = tmp_path / compose_module.SCOUTED_DIRECTORY
+    arguments = ["16", "5", "4", "8", "--parts", "--symmetric-seconds", "10", "--no-report", "--results", results]
+    # 16/5/4/8 has 12870 draws: with wheels of up to 1500 scouted, it is one to scout for.
+    monkeypatch.setattr(cli, "SCOUT_DRAWS", 1500)
+    assert cli.main(arguments) == 0
+    said = capsys.readouterr().out
+    assert "quickly, to plan with" in said and "From smaller wheels:" in said
+    # The wheels scouted are saved apart, each with the command that built it.
+    names = sorted(os.listdir(scouted))
+    assert names and all(compose_module._NAME.match(name) for name in names)
+    with open(scouted / names[0]) as file:
+        assert "--weighted --weighted-effort 0.001 " in report_module.saved_commands(file.read())[0]
+    # Their sizes are planned with: the wheel is smaller than the plan from nothing, and complete.
+    tickets = cli.load_saved_wheel(cli.saved_wheel_path(results, (16, 5, 8, 4)), 16, 5)[0]
+    assert len(tickets) < compose_module.Plan((16, 5, 8, 4)).lines_of()
+    assert count_uncovered(16, 5, 4, 8, tickets) == 0
+    # A scouted wheel is one to plan with, not the wheel saved for its numbers.
+    part = tuple(int(number) for number in compose_module._NAME.match(names[0]).groups()[:4])
+    wheel = (part[0], part[1], part[3], part[2])
+    assert wheel in compose_module.saved_wheels(results)
+    assert os.path.isfile(os.path.join(results, names[0])) or cli.saved_wheel_path(results, wheel) is None
+    # Run again, nothing is left to scout: every wheel the plan could lean on is built.
+    assert cli.main(arguments + ["--overwrite"]) == 0
+    assert "quickly, to plan with" not in capsys.readouterr().out
+    assert sorted(os.listdir(scouted)) == names
+    # A wheel with no more draws than a scouted wheel may have is not scouted for.
+    monkeypatch.setattr(cli, "SCOUT_DRAWS", 100_000)
+    assert cli._scout((16, 5, 8, 4), cli._parse(arguments[:4] + ["--results", str(tmp_path / "other")])) == 0
+    assert not os.path.exists(tmp_path / "other")
+
+
+def test_the_plan_takes_wheels_not_built_at_the_fewest_lines_they_could_have_when_asked():
+    wheel = (16, 5, 8, 4)
+    hoped = compose_module.Plan(wheel, guess=True, factor=1, most_draws=1500, most_lines=1500)
+    assert hoped.lines_of() < compose_module.Plan(wheel).lines_of()
+    parts = hoped.to_build()
+    assert parts and all(hoped.made_from(part)[0] == "to build" for part in parts)
+    assert all(hoped.lines_of(part) == max(2, compose_module.lowest_lines(part)) for part in parts)
+    assert all(comb(part[0], part[2]) <= 1500 and comb(part[0], part[1]) <= 1500 for part in parts)
+    # A wheel that is barred is not taken as built.
+    again = compose_module.Plan(wheel, guess=True, factor=1, most_draws=1500, most_lines=1500,
+                                barred=frozenset(parts))
+    assert not set(again.to_build()) & set(parts) and again.lines_of() >= hoped.lines_of()
+
+
 def test_a_wheel_far_too_large_to_search_is_planned():
     # 3.4e13 draws; planned without looking at one of them.
     plan = compose_module.Plan((60, 6, 12, 5))
@@ -2593,3 +2675,180 @@ def test_a_smaller_wheel_listed_as_worth_building_is_marked_if_it_is_saved_alrea
     assert command + "  (already saved with 137 lines)" + chr(10) in printed
     assert "more lines than the guess" in printed
     assert "python -m unimatrix_zero 21 6 5 9" not in planned(["22", "6", "5", "9"], "21,06,05,09=136")
+
+
+def test_a_wheel_is_made_a_layer_at_a_time_from_one_on_fewer_numbers():
+    import unimatrix_zero.layers as layers_module
+
+    # 9/6/6/8 from the single line of 7/6/6/7: the draws with both new numbers are left.
+    said = []
+    wheel = layers_module.more_numbers(
+        [tuple(range(6))], (9, 6, 6, 8), (7, 6, 6, 7), seconds=0.2, attempts=1, note=said.append,
+    )
+    assert count_uncovered(9, 6, 6, 8, wheel) == 0
+    assert tuple(range(6)) in wheel and "2 of the 2 new numbers" in said[0]
+    # Three numbers more: lines for each two of them, then for all three, each line
+    # with its new numbers and the rest from below.
+    larger = layers_module.more_numbers(wheel, (12, 6, 6, 9), (9, 6, 6, 8), seconds=0.2, attempts=1, tries=2)
+    assert count_uncovered(12, 6, 6, 9, larger) == 0
+    assert set(wheel) <= set(larger)
+    assert {sum(number >= 9 for number in line) for line in larger} == {0, 2, 3}
+    # Not from a wheel that leaves draws with too few of the new numbers uncovered,
+    # nor where the guarantee is not the line length.
+    with pytest.raises(EngineError):
+        layers_module.more_numbers(wheel, (10, 6, 6, 7), (9, 6, 6, 8))
+    with pytest.raises(EngineError):
+        layers_module.more_numbers(wheel, (12, 6, 5, 9), (9, 6, 5, 8))
+
+
+def test_the_rest_of_a_wheel_covers_what_is_left_and_can_start_from_a_whole_wheel():
+    import unimatrix_zero.layers as layers_module
+
+    covered = layers_module.covered_by(12, 8, [([(0, 1, 2, 3, 4, 5), (6, 7, 8, 9, 10, 11)], 6)])
+    assert 0 < np.count_nonzero(covered) < covered.size
+    whole = []
+    generate((12, 4, 4, 8), whole, [], GenerateOptions(), lambda *event: None, lambda: False)
+    for seed, start in ((1, None), (2, None), (3, whole)):
+        said = []
+        rest = layers_module.rest_of_wheel((12, 4, 4, 8), covered, 0.2, 1, seed, said.append, start)
+        assert 0 < len(rest) < len(whole)
+        assert (covered | layers_module.covered_by(12, 8, [(rest, 4)])).all()
+        assert ("left of a whole wheel" in said[0]) == (start is not None)
+    # Nothing left, no lines; lines as long as a draw are the draws left.
+    assert layers_module.rest_of_wheel((12, 4, 4, 8), np.ones_like(covered), 0.2, 1) == []
+    few = layers_module.covered_by(6, 4, [([(0, 1, 2)], 3)])
+    assert sorted(layers_module.rest_of_wheel((6, 4, 4, 4), few)) == [
+        draw for draw in itertools.combinations(range(6), 4) if not {0, 1, 2} <= set(draw)
+    ]
+
+
+def test_the_wheels_a_layered_wheel_is_made_from_and_the_sets_of_new_numbers():
+    import unimatrix_zero.layers as layers_module
+
+    chain, wheel = [], (30, 10, 10, 19)
+    while wheel is not None:
+        chain.append(wheel)
+        wheel = layers_module.level_below(wheel)
+    assert chain == [(30, 10, 10, 19), (23, 10, 10, 15), (19, 10, 10, 14), (16, 10, 10, 13),
+                     (13, 10, 10, 12), (11, 10, 10, 11)]
+    assert layers_module.layered((30, 10, 10, 19)) and not layers_module.layered((30, 10, 8, 20))
+    assert layers_module.level_below((30, 10, 8, 20)) is None
+    # Draws with five of seven new numbers: seven fours with one in every five do for
+    # the twenty-one fives.  With four new numbers, each pair has lines of its own.
+    tops = layers_module._tops(7, 5, 23, 10, 19, None)
+    assert {len(top) for top in tops} == {4} and len(tops) < 21
+    assert all(any(set(top) <= set(five) for top in tops) for five in itertools.combinations(range(7), 5))
+    assert layers_module._tops(4, 2, 19, 10, 15, None) == list(itertools.combinations(range(4), 2))
+
+
+def test_layers_builds_a_wheel_from_a_single_line_up_and_saves_each_on_the_way(tmp_path, capsys, monkeypatch):
+    results = str(tmp_path)
+    monkeypatch.setattr(cli, "LAYER_SECONDS", 0.2)
+    monkeypatch.setattr(cli, "LAYER_WORKERS", 1)
+    assert cli.main(["14", "8", "8", "11", "--layers", "--no-report", "--results", results]) == 0
+    said = capsys.readouterr().out
+    assert "Building 11/8/8/10 first" in said and "From 11/8/8/10 (" in said and "A layer at a time:" in said
+    for wheel in ((11, 8, 10, 8), (14, 8, 11, 8)):
+        tickets = cli.load_saved_wheel(cli.saved_wheel_path(results, wheel), wheel[0], 8)[0]
+        assert count_uncovered(wheel[0], 8, 8, wheel[2], tickets) == 0
+    with open(cli.saved_wheel_path(results, (14, 8, 11, 8))) as file:
+        assert "made a layer at a time from 11/8/8/10" in file.read()
+    # A wheel saved for the numbers below is built on as it is.
+    assert cli.main(["14", "8", "8", "11", "--layers", "--overwrite", "--no-report", "--results", results]) == 0
+    assert "Building 11/8/8/10 first" not in capsys.readouterr().out
+    # Not a wheel for it: the guarantee is below the line length.
+    assert cli.main(["9", "4", "3", "5", "--layers", "--no-report", "--results", results]) == 0
+    assert "not one to make a layer at a time" in capsys.readouterr().out
+
+
+def test_the_wheels_auto_makes_a_layer_at_a_time_and_the_time_a_small_search_gets(monkeypatch):
+    import unimatrix_zero.layers as layers_module
+
+    # The wheels below go down to a single line, each with few searches.
+    assert all(layers_module.within_reach(wheel) for wheel in ((30, 10, 10, 19), (10, 5, 5, 7), (9, 6, 6, 8)))
+    # 11/4/4/6 ends on 5/4/4/4, which is no single line; 49/6/6/30 would be thousands
+    # of searches; 30/10/8/20 is not a wheel for it, and 11/10/10/11 is one line.
+    assert not any(layers_module.within_reach(wheel)
+                   for wheel in ((11, 4, 4, 6), (49, 6, 6, 30), (30, 10, 8, 20), (11, 10, 10, 11)))
+    # A search among seven draws is not given the thirty seconds a large one gets.
+    seconds = []
+    search = layers_module._rest_task
+
+    def timed(task):
+        seconds.append(task[2])
+        return search(task)
+
+    monkeypatch.setattr(layers_module, "_rest_task", timed)
+    wheel = layers_module.more_numbers([tuple(range(6))], (9, 6, 6, 8), (7, 6, 6, 7), seconds=30.0)
+    assert seconds == [layers_module.QUICK_SECONDS] and count_uncovered(9, 6, 6, 8, wheel) == 0
+
+
+def test_auto_makes_the_wheel_a_layer_at_a_time_once_for_the_wheel_below(tmp_path, capsys, monkeypatch):
+    results = str(tmp_path / "results")
+    monkeypatch.setattr(cli, "LAYER_SECONDS", 0.2)
+    monkeypatch.setattr(cli, "LAYER_WORKERS", 1)
+    arguments = ["10", "5", "5", "7", "--auto", "--symmetric-seconds", "0.5", "--optimise-seconds", "0.2",
+                 "--optimise-attempts", "1", "--weighted-effort", "0.0001", "--swap-effort", "0.0001",
+                 "--no-report", "--results", results]
+    assert cli.main(arguments) == 0
+    out = capsys.readouterr().out
+    assert "and the one made a layer at a time (--layers)" in out
+    assert "now building a layer at a time" in out and "Building 7/5/5/6 first" in out
+    assert re.search(r"lines so far; a layer at a time: \d+ lines; keeping the wheel", out)
+    saved = cli.saved_wheel_path(results, (10, 5, 7, 5))
+    assert count_uncovered(10, 5, 5, 7, cli.load_saved_wheel(saved, 10, 5)[0]) == 0
+    below = cli.load_saved_wheel(cli.saved_wheel_path(results, (7, 5, 6, 5)), 7, 5)[0]
+    assert count_uncovered(7, 5, 5, 6, below) == 0
+    assert f"a layer at a time from 7/5/5/6 ({len(below)} lines)" in open(saved).read()
+    # It is on the wheel's record with the wheel below as it is now: not made again.
+    assert cli.main(arguments) == 0
+    assert "now building a layer at a time" not in capsys.readouterr().out
+    # With another wheel below (here one line more) it is made again.
+    own = cli._own_lines
+    monkeypatch.setattr(
+        cli, "_own_lines",
+        lambda wheel, options: own(wheel, options) + [(2, 3, 4, 5, 6)] if wheel == (7, 5, 6, 5) else own(wheel, options),
+    )
+    assert cli.main(arguments) == 0
+    out = capsys.readouterr().out
+    assert "now building a layer at a time" in out and f"From 7/5/5/6 ({len(below) + 1} lines)" in out
+
+
+def test_an_unfinished_wheel_is_saved_from_several_threads_and_a_refused_save_is_not_the_end(
+    tmp_path, capsys, monkeypatch
+):
+    import threading
+
+    path = str(tmp_path / "scouted" / "13,07,07,09.partial.txt")
+    wheels = [[tuple(range(start, start + 7))] * (start + 1) for start in range(6)]
+    threads = [
+        threading.Thread(target=lambda wheel=wheel: [cli.save_checkpoint(path, wheel, 1.0) for _ in range(40)])
+        for wheel in wheels
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    # One of the wheels whole, and nothing left beside it.
+    assert cli.load_checkpoint(path, 13, 7)[0] in wheels
+    assert os.listdir(tmp_path / "scouted") == ["13,07,07,09.partial.txt"]
+    # Windows refuses to put the file in place while another program has it open:
+    # tried again, and if it is still refused the checkpoint before stays and the
+    # build goes on.
+    monkeypatch.setattr(cli.time, "sleep", lambda seconds: None)
+    replace, refusals = os.replace, [3]
+
+    def refused(source, target):
+        if refusals[0]:
+            refusals[0] -= 1
+            raise PermissionError(5, "Access is denied")
+        replace(source, target)
+
+    monkeypatch.setattr(cli.os, "replace", refused)
+    cli.save_checkpoint(path, wheels[2], 2.0)
+    assert cli.load_checkpoint(path, 13, 7) == (wheels[2], 2.0)
+    refusals[0] = 10 ** 6
+    cli.save_checkpoint(path, wheels[4], 3.0)
+    assert cli.load_checkpoint(path, 13, 7) == (wheels[2], 2.0)
+    assert os.listdir(tmp_path / "scouted") == ["13,07,07,09.partial.txt"]
+    assert "Could not save the unfinished wheel" in capsys.readouterr().err

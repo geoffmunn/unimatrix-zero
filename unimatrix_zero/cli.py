@@ -22,6 +22,8 @@ stopped, running the same command again continues from that file.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import os
 import re
 import sys
@@ -42,6 +44,7 @@ from .swap import swap_search
 from .weighted import weighted_search
 from .coded import coded_build, fits as coded_fits
 from .families import families_build, fits as families_fits, within_reach as families_within_reach
+from .layers import within_reach as layers_within_reach
 from .lonely import LONELY_POWER, fits as lonely_fits, lonely_build
 from .symmetric import (
     SEED, STAGE_SECONDS, has_complement, polish_wheel, rebuild_wheel, symmetric_build, symmetric_core,
@@ -344,15 +347,39 @@ def earlier_checkpoint_path(directory: str, wheel: tuple[int, int, int, int]) ->
     return os.path.join(directory, os.path.splitext(earlier_file_name(*wheel))[0] + ".partial.txt")
 
 
+# Saving an unfinished wheel: one thread at a time, and how often the file is put
+# in place again where Windows refuses (see save_checkpoint).
+_CHECKPOINT_LOCK = threading.Lock()
+CHECKPOINT_TRIES = 20
+
+
 def save_checkpoint(path: str, tickets: Sequence[Ticket], seconds: float) -> None:
     """Save an unfinished wheel: the time spent so far, then one line per row."""
     rows = [" ".join(str(number + 1) for number in ticket) for ticket in tickets]
     text = "\n".join(["; unfinished wheel - run the same command again to continue",
                       f"; seconds so far: {seconds:.2f}", *rows]) + "\n"
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path + ".tmp", "w") as file:
-        file.write(text)
-    os.replace(path + ".tmp", path)          # never leaves a half-written file
+    # One save at a time: a search on several threads reports its smaller wheels
+    # from each of them.  The file written first is this process's own, so that two
+    # builds of one wheel in the same directory do not write the same one.
+    temporary = f"{path}.{os.getpid()}.tmp"
+    with _CHECKPOINT_LOCK:
+        with open(temporary, "w") as file:
+            file.write(text)
+        for attempt in range(CHECKPOINT_TRIES):
+            try:
+                os.replace(temporary, path)          # never leaves a half-written file
+                return
+            except PermissionError as error:
+                # Windows refuses while another program has the file open (a virus
+                # scanner, another build): that passes in a moment.
+                refused = error
+                time.sleep(0.05 * (attempt + 1))
+        # A checkpoint is only there to continue from: the one before stays, the next
+        # save is tried again, and the build goes on.
+        _remove(temporary)
+        print(f"Could not save the unfinished wheel in {path} this time ({refused}); "
+              "carrying on.", file=sys.stderr, flush=True)
 
 
 def load_checkpoint(path: str, number_range: int, line_length: int) -> tuple[list[Ticket], float]:
@@ -417,7 +444,8 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
         "from instead (--reference); and with neither, the wheel is built with --symmetric "
         "first. Whichever it starts from, the wheel is put together from smaller wheels as "
         "well (--parts), and where --lonely or --families applies and is not yet on the "
-        "wheel's record, built that way too, and the smallest is "
+        "wheel's record, built that way too, and where --layers applies, a layer at a time "
+        "from the wheel below (once for each wheel below), and the smallest is "
         "kept. The run says which it chose. The other options still set how long each "
         "step may take",
     )
@@ -573,6 +601,17 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
         "and keeps the smaller",
     )
     parser.add_argument(
+        "--layers", action="store_true",
+        help="build the wheel a layer at a time, for wheels whose guarantee is the line "
+        "length and where most of the numbers are drawn: from a wheel on fewer numbers (built "
+        "the same way, from a single line up, each saved as it is made), with lines that "
+        "hold some of the added numbers and cover only the draws the lines so far leave. "
+        "Each set of added numbers is a small search of its own (19/10/10/14: 174 lines "
+        "from 16/10/10/13, in a quarter of an hour). A smaller wheel saved in the results directory "
+        "is taken as it is, so a better one put there is built on. --auto does this as well, "
+        "where the wheels below go down to a single line, and keeps the smaller",
+    )
+    parser.add_argument(
         "--reference", action="store_true",
         help="start from a reference wheel instead of building one: the smallest wheel for "
         f"these numbers in the {REFERENCE_DIRECTORY} directory inside the results directory, "
@@ -631,9 +670,9 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
     if options.lonely_power < 0:
         parser.error("--lonely-power cannot be negative.")
     if (options.join + options.symmetric + options.reference + options.coded + options.lonely
-            + options.parts + options.families > 1):
-        parser.error("--join, --symmetric, --reference, --coded, --lonely, --parts and --families "
-                     "are seven ways to come by a wheel; give one.")
+            + options.parts + options.families + options.layers > 1):
+        parser.error("--join, --symmetric, --reference, --coded, --lonely, --parts, --families and "
+                     "--layers are eight ways to come by a wheel; give one.")
     if options.symmetric_pairs <= 0:
         parser.error("--symmetric-pairs must be more than 0.")
     return options
@@ -698,12 +737,77 @@ PARTS_MOST = 4
 PARTS_ROUNDS = 2
 # A wheel is put together only if it comes to no more lines than this.
 PARTS_LINES = 500_000
+# --parts scouts first: a small wheel that could make the wheel smaller if it came to
+# the fewest lines it could have is built quickly (full search, then the weighted
+# searches for this effort) so that its real size is planned with.  One of no more draws
+# or possible lines than this, so many in all, in so many rounds of planning; and only
+# for a wheel with more draws than that itself, which is not quickly built whole.
+SCOUT_DRAWS = 100_000
+SCOUT_EFFORT = 0.001
+SCOUT_MOST = 250
+SCOUT_ROUNDS = 60
+
+
+def _scout(wheel: tuple[int, int, int, int], options: argparse.Namespace, reference: bool = False) -> int:
+    """Build, quickly, the small wheels the wheel might be put together from, so that the
+    plan knows their sizes; returns how many were built.
+
+    The plan is made with every small wheel that is not saved taken at the fewest lines
+    it could have.  The wheels that plan leans on are built and saved with the scouted
+    wheels of the results directory (see compose.SCOUTED_DIRECTORY), and the plan is made
+    again, until it leans on nothing that is not built: no split of the numbers that
+    could have given a smaller wheel has then been left untried."""
+    from . import compose
+
+    if comb(wheel[0], wheel[2]) <= SCOUT_DRAWS:
+        return 0
+    folder = os.path.join(options.results, compose.SCOUTED_DIRECTORY)
+    tried: set[tuple[int, int, int, int]] = set()
+    built = 0
+    for _ in range(SCOUT_ROUNDS):
+        saved = compose.saved_wheels(options.results, reference=reference)
+        saved.pop(wheel, None)
+        try:
+            parts = compose.Plan(
+                wheel, saved, guess=True, factor=1, most_draws=SCOUT_DRAWS, most_lines=SCOUT_DRAWS,
+                barred=frozenset(saved) | tried,
+            ).to_build()
+        except compose.ComposeError:
+            break
+        if not parts:
+            break
+        for part in parts:
+            tried.add(part)
+            number_range, line_length, picked, guarantee = part
+            if not fits_in_memory(number_range, line_length, guarantee, picked):
+                continue
+            if not built:
+                print("Building the small wheels it might be put together from, quickly, to plan with "
+                      f"(saved in {folder})", flush=True)
+            with contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    main([
+                        str(number_range), str(line_length), str(guarantee), str(picked),
+                        "--weighted", "--weighted-effort", f"{SCOUT_EFFORT:g}",
+                        "--seed", str(options.seed), "--no-report", "--results", folder,
+                    ])
+                except SystemExit:
+                    # Not a wheel the program builds directly: the plan does without it.
+                    pass
+            found = _named_wheels([folder], part)
+            built += bool(found)
+            print(f"  {number_range}/{line_length}/{guarantee}/{picked}: "
+                  + (f"{min(found)[0]} lines" if found else "cannot be built directly"), flush=True)
+        if len(tried) >= SCOUT_MOST:
+            break
+    return built
 
 
 def _parts_plan(wheel: tuple[int, int, int, int], options: argparse.Namespace, reference: bool = False):
     """The plan (see compose.Plan) for the wheel from smaller wheels on separate groups
-    of its numbers, once the smaller wheels that carry most of its lines have been built,
-    with the symmetric build and the weighted searches, and saved in the results
+    of its numbers, once the small wheels it might be put together from have been built
+    quickly (see _scout) and the smaller wheels that carry most of its lines have been
+    built with the symmetric build and the weighted searches, and saved in the results
     directory.  With `reference` the wheels of the reference directory are drawn on as
     well.  None if there is no way to make the wheel like this."""
     # Imported here: compose draws on this module for the report.
@@ -719,6 +823,7 @@ def _parts_plan(wheel: tuple[int, int, int, int], options: argparse.Namespace, r
             return None
 
     seconds = max(1.0, options.symmetric_seconds / 10)
+    _scout(wheel, options, reference)
     plan = planned()
     for _ in range(PARTS_ROUNDS):
         if plan is None:
@@ -769,6 +874,131 @@ def parts_build(
         print("  " + row, flush=True)
     note = "made from smaller wheels (range/line length/guarantee/picked): " + "; ".join(plan.describe())
     return [tuple(int(number) for number in line) for line in lines], note
+
+
+# For each search of a wheel made a layer at a time (see layers.more_numbers): the
+# seconds a try at fewer lines gets, the failures in a row it ends on, how many
+# times the search is run (the fewest lines kept: how far one gets is partly luck),
+# and the most searches run at once.
+LAYER_SECONDS = 30.0
+LAYER_ATTEMPTS = 4
+LAYER_TRIES = 3
+LAYER_WORKERS = 8
+
+
+def _own_lines(wheel: tuple[int, int, int, int], options: argparse.Namespace) -> Optional[list[Ticket]]:
+    """The lines (numbers from 0) of the smallest wheel saved for these numbers that
+    is this program's own work, or None."""
+    from . import compose
+
+    found = compose.saved_wheels(options.results, reference=False).get(wheel)
+    if found is None:
+        return None
+    try:
+        return [tuple(int(number) for number in line) for line in compose.read_lines(found[1], wheel)]
+    except (compose.ComposeError, OSError):
+        return None
+
+
+def _built(wheel: tuple[int, int, int, int], options: argparse.Namespace, way: str) -> Optional[list[Ticket]]:
+    """The lines of a smaller wheel another wheel is made from: the one saved, or
+    one built now in the way given (--layers, --parts) and saved like any other."""
+    lines = _own_lines(wheel, options)
+    if lines is None:
+        number_range, line_length, picked, guarantee = wheel
+        print(f"Building {number_range}/{line_length}/{guarantee}/{picked} first", flush=True)
+        try:
+            main([str(number_range), str(line_length), str(guarantee), str(picked), way,
+                  "--seed", str(options.seed), "--no-report", "--results", options.results])
+        except SystemExit:
+            pass
+        lines = _own_lines(wheel, options)
+    return lines
+
+
+# How a wheel's record names the wheel a build a layer at a time started from.
+LAYERS_RUN = "a layer at a time from"
+
+
+def layers_start(wheel: tuple[int, int, int, int], options: argparse.Namespace) -> Optional[str]:
+    """What a build a layer at a time of this wheel would start from now, as the
+    wheel's record has it: the wheel below and its lines.  None where the wheel is
+    not one for it, or the wheel below is not saved yet."""
+    from . import layers
+
+    number_range, line_length, picked, guarantee = wheel
+    parameters = (number_range, line_length, guarantee, picked)
+    below = layers.level_below(parameters) if layers.layered(parameters) else None
+    if below is None:
+        return None
+    if below[0] == below[3]:
+        count = 1
+    else:
+        lines = _own_lines((below[0], below[1], below[3], below[2]), options)
+        if lines is None:
+            return None
+        count = len(lines)
+    return f"{LAYERS_RUN} {below[0]}/{below[1]}/{below[2]}/{below[3]} ({count} lines)"
+
+
+def layers_tried(wheel: tuple[int, int, int, int], options: argparse.Namespace, runs: list[str]) -> bool:
+    """Whether the wheel's record has it made a layer at a time from the wheel
+    below as that wheel is saved now: the build would come to the same again."""
+    start = layers_start(wheel, options)
+    return start is not None and any(start in run for run in runs)
+
+
+def layers_build(
+    wheel: tuple[int, int, int, int], options: argparse.Namespace
+) -> Optional[tuple[list[Ticket], str]]:
+    """The wheel made a layer at a time (see layers.py): its lines, and a note of
+    what it is made from.  None where it is not a wheel for that.
+
+    The wheel on fewer numbers it starts from is the one saved - a wheel kept in a
+    folder for its range first - or is built the same way and saved; so are the
+    whole wheels the larger searches start from (built with --parts).  Only wheels
+    this program built are drawn on."""
+    from . import layers
+
+    number_range, line_length, picked, guarantee = wheel
+    parameters = (number_range, line_length, guarantee, picked)
+    if not layers.layered(parameters):
+        return None
+    below = layers.level_below(parameters)
+    if below is None:
+        return [tuple(range(line_length))], "a single line: every number is drawn"
+    if below[0] == below[3]:
+        lines: Optional[list[Ticket]] = [tuple(range(line_length))]
+    else:
+        lines = _built((below[0], below[1], below[3], below[2]), options, "--layers")
+    if lines is None:
+        return None
+
+    def wheel_for(part: tuple[int, int, int, int]) -> Optional[list[Ticket]]:
+        key = (part[0], part[1], part[3], part[2])
+        if comb(part[0], part[3]) < layers.START_DRAWS:
+            return _own_lines(key, options)
+        return _built(key, options, "--parts")
+
+    name = f"{below[0]}/{below[1]}/{below[2]}/{below[3]}"
+    said: list[str] = []
+
+    def note(text: str) -> None:
+        said.append(text)
+        print("  " + text, flush=True)
+
+    print(f"From {name} ({len(lines)} lines), with {number_range - below[0]} numbers added", flush=True)
+    try:
+        made = layers.more_numbers(
+            lines, parameters, below, LAYER_SECONDS, LAYER_ATTEMPTS, options.seed, note,
+            workers=max(1, min(LAYER_WORKERS, (os.cpu_count() or 2) // 2)), tries=LAYER_TRIES,
+            wheel_for=wheel_for,
+        )
+    except EngineError as error:
+        print(str(error), flush=True)
+        return None
+    return made, (f"made {LAYERS_RUN} {name} ({len(lines)} lines) with "
+                  f"{number_range - below[0]} numbers added: " + "; ".join(said))
 
 
 def large_build(wheel: tuple[int, int, int, int], options: argparse.Namespace, command: str) -> int:
@@ -856,7 +1086,7 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         # --auto: the steps follow from what is saved (see the help text).
         options.optimise = options.weighted = options.swap = True
         if (options.join or options.symmetric or options.reference or options.coded
-                or options.lonely or options.parts or options.families):
+                or options.lonely or options.parts or options.families or options.layers):
             start = "as asked"
         else:
             auto_parts = True
@@ -881,6 +1111,8 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                 start += " and the one with the lonely draws first (--lonely)"
             if families_within_reach((options.range, options.line_length, options.guarantee, options.picked)):
                 start += " and the one from families of lines (--families)"
+            if layers_within_reach((options.range, options.line_length, options.guarantee, options.picked)):
+                start += " and the one made a layer at a time (--layers)"
             start += ", keeping the smallest"
         print(f"Auto: {start}; then --optimise, then --weighted, then --swap.", flush=True)
     # --reference: a wheel from the reference directory stands in for a build,
@@ -1078,6 +1310,19 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                 progress.save()
                 runs.append(made[1])
                 print(f"From smaller wheels: {len(tickets)} lines", flush=True)
+        elif options.layers and (saved or continued):
+            print("--layers only applies to a new build; carrying on from the saved lines.")
+        elif options.layers:
+            # A layer at a time from a wheel on fewer numbers (see layers_build).
+            made = layers_build(wheel, options)
+            if made is None:
+                print("This wheel is not one to make a layer at a time; building with full search.",
+                      flush=True)
+            else:
+                tickets[:] = made[0]
+                progress.save()
+                runs.append(made[1])
+                print(f"A layer at a time: {len(tickets)} lines", flush=True)
         elif options.symmetric and (saved or continued):
             print("--symmetric only applies to a new build; carrying on from the saved lines.")
         elif options.symmetric:
@@ -1185,6 +1430,25 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                 if kept:
                     tickets[:] = families
                     progress.save()
+        if (auto_parts and proven is None and not smallest() and layers_within_reach(parameters)
+                and not layers_tried(wheel, options, runs)):
+            # --auto: the wheel made a layer at a time as well, for the wheels it is for.
+            # What it comes to follows from the wheel below, so it is not made again
+            # from a wheel below that the record has it made from already.
+            print(f"{len(tickets)} lines so far; now building a layer at a time", flush=True)
+            made = layers_build(wheel, options)
+            if made is None:
+                print("No build a layer at a time.", flush=True)
+            else:
+                kept = len(made[0]) < len(tickets)
+                print(f"{len(tickets)} lines so far; a layer at a time: {len(made[0])} lines; "
+                      f"keeping the {'wheel made a layer at a time' if kept else 'wheel so far'}", flush=True)
+                runs.append(made[1] if kept else
+                            f"{layers_start(wheel, options)} gave {len(made[0])} lines, "
+                            f"not fewer than the {len(tickets)} there were")
+                if kept:
+                    tickets[:] = made[0]
+                    progress.save()
         if proven is None and smallest() and (options.optimise or options.weighted or options.swap):
             # Nothing to look for: the searches are left out.
             print(f"{_counted_lines(len(tickets))}, and no wheel can have fewer: "
@@ -1248,7 +1512,8 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                     outcome["wheel"] = search_for(
                         cancel=stop.is_set, reduced=smaller, note=lambda text: print(text, flush=True),
                     )
-                except EngineError as error:
+                except Exception as error:
+                    # Raised again where the search was started, whatever it is.
                     outcome["error"] = error
 
             search = threading.Thread(target=look)
