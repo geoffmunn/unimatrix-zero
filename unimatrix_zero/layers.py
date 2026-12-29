@@ -38,6 +38,7 @@ five, and seven sets of lines do the work of twenty-one (`_tops`).
 from __future__ import annotations
 
 from concurrent.futures import ProcessPoolExecutor
+from functools import lru_cache
 from itertools import combinations
 from math import comb
 from typing import Callable, Optional, Sequence
@@ -51,6 +52,7 @@ from .engine import (
     validate_parameters,
 )
 from .generator import GenerateOptions, generate
+from .plane import fitted
 
 # The most draws a search for the rest of a wheel is given where there is a
 # choice (level_below): full search takes minutes on a million draws.
@@ -117,6 +119,7 @@ def rest_of_wheel(
     seed: int = 0,
     note: Optional[Callable[[str], None]] = None,
     start: Optional[Sequence[Ticket]] = None,
+    design: Optional[Sequence[Ticket]] = None,
 ) -> list[Ticket]:
     """Lines for the wheel (range, line length, guarantee, picked) that cover
     every draw not covered already (`covered`: see covered_by).
@@ -127,7 +130,12 @@ def rest_of_wheel(
     anneal.shrink).  `start` is a whole wheel for the same numbers: the lines
     of it that are not needed are taken out in the same way, and the smaller
     of the two is the result.  With every draw covered already there are no
-    lines; with lines as long as a draw, the lines are the draws left."""
+    lines; with lines as long as a draw, the lines are the draws left.
+
+    `design` is lines to choose from before the search (see plane.py), for a
+    wheel whose guarantee is its line length: put on the numbers in an order of
+    its own, the ones that cover the most of the draws left are taken first
+    (plane.fitted), and the search is for what they leave."""
     number_range, line_length, guarantee, picked = parameters
     lines: list[Ticket] = []
     if covered.all():
@@ -137,6 +145,22 @@ def rest_of_wheel(
             lines += [tuple(int(number) for number in row) for row in batch[~covered[rank_rows(batch)]]]
         return lines
     rng = np.random.default_rng(seed)
+    left = covered.size - int(np.count_nonzero(covered))
+    chosen: list[Ticket] = []
+    text = ""
+    if design and guarantee == line_length:
+        placed = rng.permutation(number_range)
+        chosen, covered = fitted(
+            [tuple(sorted(int(placed[number]) for number in line)) for line in design],
+            number_range, picked, covered, rng,
+        )
+        text = (f"{len(chosen)} lines of {line_length} chosen from a design of {len(design)}, "
+                f"{covered.size - int(np.count_nonzero(covered))} draws left after them; ")
+        if covered.all():
+            if note:
+                note(f"{left} of {covered.size} draws of {picked} from {number_range} left to cover: "
+                     f"{text}no search needed")
+            return chosen
     # The search is run on the numbers in an order of its own (by the seed): the
     # full search takes the first of the lines that cover the most, so that on
     # the numbers as they are every search with the same draws left finds the
@@ -152,17 +176,16 @@ def rest_of_wheel(
         searched = len(lines)
         if seconds > 0 and len(lines) > 1:
             lines = shrink(parameters, lines, seconds, rng=rng, failures_allowed=attempts)
-        text = f"{searched} lines of {line_length} by full search, {len(lines)} after the search for fewer"
+        text += f"{searched} lines of {line_length} by full search, {len(lines)} after the search for fewer"
         if start:
             started = shrink(parameters, start, seconds, rng=rng, failures_allowed=attempts)
             text += f"; {len(started)} left of a whole wheel of {len(start)}"
             if len(started) < len(lines):
                 lines = started
     if note:
-        left = covered.size - int(np.count_nonzero(covered))
         note(f"{left} of {covered.size} draws of {picked} from {number_range} left to cover: {text}")
     back = np.argsort(order)
-    return [tuple(sorted(int(back[number]) for number in line)) for line in lines]
+    return chosen + [tuple(sorted(int(back[number]) for number in line)) for line in lines]
 
 
 def grows(parameters: tuple[int, int, int, int]) -> bool:
@@ -202,12 +225,14 @@ def one_more_number(
 
 # How many numbers are left out of a draw (range - picked) in the wheels a wheel
 # is made from, one after the other: 0, 1, 3, 5, 8, 11, 15...
-def _left_out_below(left_out: int) -> int:
-    level, step = 0, 1
-    while level + (step + 2) // 2 < left_out:
+def _left_out_below(left_out: int) -> list[int]:
+    """The numbers left out below `left_out`, the largest first."""
+    levels, level, step = [], 0, 1
+    while level < left_out:
+        levels.append(level)
         level += (step + 2) // 2
         step += 1
-    return level
+    return levels[::-1]
 
 
 def layered(parameters: tuple[int, int, int, int]) -> bool:
@@ -217,6 +242,7 @@ def layered(parameters: tuple[int, int, int, int]) -> bool:
     return guarantee == line_length and line_length < picked <= number_range
 
 
+@lru_cache(maxsize=None)
 def level_below(parameters: tuple[int, int, int, int]) -> Optional[tuple[int, int, int, int]]:
     """The wheel on fewer numbers that more_numbers makes this wheel from, or
     None where the wheel is a single line (every number is drawn) or is not
@@ -226,37 +252,47 @@ def level_below(parameters: tuple[int, int, int, int]) -> Optional[tuple[int, in
     eleven out and is made from one that leaves eight out, as 23/10/10/15
     does.  It is the one with the most numbers picked for which the first
     search for the rest of a wheel has no more than LAYER_DRAWS draws - or,
-    where none has, the one with as many picked as a line has numbers."""
+    where none has, the one with as many picked as a line has numbers.
+
+    Such a wheel is no use where it cannot itself be made from a single line
+    up: 30/10/10/18 leaves twelve out, and the wheel that leaves eleven out
+    with few enough draws is 22/10/10/11, which ends on every line there is.
+    Then the wheel leaving the next fewer out is taken, if that one can be
+    (23/10/10/15, leaving eight)."""
     number_range, line_length, guarantee, picked = parameters
     left_out = number_range - picked
     if guarantee != line_length or left_out <= 0 or picked <= line_length:
         return None
-    below = _left_out_below(left_out)
-    for picked_below in range(picked - 1, line_length - 1, -1):
-        if comb(picked_below + below, picked_below - 1) <= LAYER_DRAWS or picked_below == line_length:
-            return picked_below + below, line_length, guarantee, picked_below
-    return None
+    wheels = []
+    for below in _left_out_below(left_out):
+        for picked_below in range(picked - 1, line_length - 1, -1):
+            if comb(picked_below + below, picked_below - 1) <= LAYER_DRAWS or picked_below == line_length:
+                wheels.append((picked_below + below, line_length, guarantee, picked_below))
+                break
+    for wheel in wheels:
+        if wheel[0] == wheel[3] or within_reach(wheel):
+            return wheel
+    return wheels[0] if wheels else None
 
 
+@lru_cache(maxsize=None)
 def within_reach(parameters: tuple[int, int, int, int]) -> bool:
     """Whether the wheel is one to make a layer at a time without being asked
     (--auto): it is one for more_numbers, and so is each wheel below it down
     to a single line; no search has more than LAYER_DRAWS draws to start with;
     and no wheel on the way needs more than REACH_SETS searches (one for each
     set of new numbers, where all the sets are taken)."""
-    while layered(parameters):
-        below = level_below(parameters)
-        if below is None:
-            return False
-        extras = parameters[0] - below[0]
-        # Draws with picked - picked below + 1 of the new numbers, up to all of them.
-        sets = sum(comb(extras, held) for held in range(parameters[3] - below[3] + 1, extras + 1))
-        if sets > REACH_SETS or comb(below[0], below[3] - 1) > LAYER_DRAWS:
-            return False
-        if below[0] == below[3]:
-            return True
-        parameters = below
-    return False
+    if not layered(parameters):
+        return False
+    below = level_below(parameters)
+    if below is None:
+        return False
+    extras = parameters[0] - below[0]
+    # Draws with picked - picked below + 1 of the new numbers, up to all of them.
+    sets = sum(comb(extras, held) for held in range(parameters[3] - below[3] + 1, extras + 1))
+    if sets > REACH_SETS or comb(below[0], below[3] - 1) > LAYER_DRAWS:
+        return False
+    return below[0] == below[3] or within_reach(below)
 
 
 def _tops(
@@ -301,7 +337,7 @@ def _tops(
 def _rest_task(task: tuple) -> tuple[list[Ticket], str]:
     """One search for the rest of a wheel, with what it has to say (for a pool)."""
     said: list[str] = []
-    return rest_of_wheel(*task[:5], note=said.append, start=task[5]), " ".join(said)
+    return rest_of_wheel(*task[:5], note=said.append, start=task[5], design=task[6]), " ".join(said)
 
 
 def more_numbers(
@@ -315,6 +351,7 @@ def more_numbers(
     workers: int = 1,
     tries: int = 1,
     wheel_for: Optional[Callable[[tuple[int, int, int, int]], Optional[list[Ticket]]]] = None,
+    design_for: Optional[Callable[[tuple[int, int, int, int]], Optional[Sequence[Ticket]]]] = None,
 ) -> list[Ticket]:
     """The wheel (range, line length, guarantee, picked) from `lines`, a
     complete wheel `below` of the same line length and guarantee on the first
@@ -327,7 +364,9 @@ def more_numbers(
     so far leave (rest_of_wheel).  Each search is run `tries` times, the
     fewest lines kept, on `workers` processes at once.  wheel_for(parameters)
     gives the lines of a whole wheel where one is to be had, or None: for the
-    sets of new numbers, and to start a large search from."""
+    sets of new numbers, and to start a large search from.  design_for(parameters)
+    gives lines for a search to choose from before it starts (see
+    rest_of_wheel), or None."""
     number_range, line_length, guarantee, picked = parameters
     base, picked_below = below[0], below[3]
     extras = number_range - base
@@ -375,6 +414,7 @@ def more_numbers(
         # A whole wheel to start from is only asked for where something is left.
         whole = (wheel_for(wheel)
                  if left and wheel_for and rest != short and comb(base, rest) >= START_DRAWS else None)
+        design = design_for(wheel) if left and design_for and rest != short else None
         # A small search is over long before the time a large one needs.
         time = min(seconds, max(QUICK_SECONDS, seconds * comb(base, rest) / QUICK_DRAWS))
         for top, covered in left:
@@ -385,7 +425,7 @@ def more_numbers(
                     # that the sets of lines differ and leave less for the next layer.
                     order = rng.permutation(base)
                     start = [tuple(sorted(int(order[number]) for number in line)) for line in whole]
-                tasks.append((wheel, covered, time, attempts, int(rng.integers(1 << 31)), start))
+                tasks.append((wheel, covered, time, attempts, int(rng.integers(1 << 31)), start, design))
                 owners.append(top)
         if workers > 1 and len(tasks) > 1:
             with ProcessPoolExecutor(max_workers=min(workers, len(tasks))) as pool:
@@ -403,6 +443,10 @@ def more_numbers(
             note(f"Draws with {held} of the {extras} new numbers: {len(fewest)} sets of {together} of "
                  f"them with lines of {short} more ({base}/{short}/{short}/{rest} after what is "
                  f"covered): {counts} lines")
+            # Each search kept: what was left, and what the search and a whole wheel came to.
+            for top, (found, said) in fewest.items():
+                if said:
+                    note(f"With {', '.join(str(base + extra + 1) for extra in top)}: {said}")
     return sorted(
         tuple(sorted((*line, *(base + extra for extra in top))))
         for top, found in families.items() for line in found

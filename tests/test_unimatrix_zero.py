@@ -2766,10 +2766,18 @@ def test_the_wheels_auto_makes_a_layer_at_a_time_and_the_time_a_small_search_get
 
     # The wheels below go down to a single line, each with few searches.
     assert all(layers_module.within_reach(wheel) for wheel in ((30, 10, 10, 19), (10, 5, 5, 7), (9, 6, 6, 8)))
-    # 11/4/4/6 ends on 5/4/4/4, which is no single line; 49/6/6/30 would be thousands
-    # of searches; 30/10/8/20 is not a wheel for it, and 11/10/10/11 is one line.
+    # 30/10/10/18 has more sets of new numbers than are taken on unasked; 49/6/6/30
+    # would be thousands of searches; 30/10/8/20 is not a wheel for it, and
+    # 11/10/10/11 is one line.
     assert not any(layers_module.within_reach(wheel)
-                   for wheel in ((11, 4, 4, 6), (49, 6, 6, 30), (30, 10, 8, 20), (11, 10, 10, 11)))
+                   for wheel in ((30, 10, 10, 18), (49, 6, 6, 30), (30, 10, 8, 20), (11, 10, 10, 11)))
+    # The wheel leaving eleven out with few enough draws, 22/10/10/11, cannot be made
+    # from a single line up: the one leaving eight out is taken.  25/10/10/16 leaves
+    # nine out, and is made from the same wheel with two numbers added.
+    assert layers_module.level_below((30, 10, 10, 18)) == (23, 10, 10, 15)
+    assert layers_module.level_below((25, 10, 10, 16)) == (23, 10, 10, 15)
+    # 8/4/4/5 is made from the single line 4/4/4/4, not from the five lines of 5/4/4/4.
+    assert layers_module.level_below((8, 4, 4, 5)) == (4, 4, 4, 4) and layers_module.within_reach((11, 4, 4, 6))
     # A search among seven draws is not given the thirty seconds a large one gets.
     seconds = []
     search = layers_module._rest_task
@@ -2812,6 +2820,96 @@ def test_auto_makes_the_wheel_a_layer_at_a_time_once_for_the_wheel_below(tmp_pat
     assert cli.main(arguments) == 0
     out = capsys.readouterr().out
     assert "now building a layer at a time" in out and f"From 7/5/5/6 ({len(below) + 1} lines)" in out
+
+
+def test_the_plane_of_21_points_and_the_eights_a_layer_is_chosen_from():
+    import unimatrix_zero.plane as plane_module
+
+    lines = plane_module.plane_lines()
+    assert len(lines) == 21 and {len(line) for line in lines} == {5}
+    assert all(len(first & second) == 1 for first, second in itertools.combinations(lines, 2))
+    ovals = plane_module.hyperovals(lines)
+    assert len(ovals) == 168 and all(len(oval) == 6 and max(len(oval & line) for line in lines) == 2 for oval in ovals)
+    # Two lines without their shared point (210), and a hyperoval with two of the four other numbers.
+    eights = plane_module.family()
+    assert len(eights) == len(set(eights)) == 210 + 168 * 6
+    assert {len(line) for line in eights} == {8} and max(max(line) for line in eights) == 24
+    assert sorted({sum(number >= 21 for number in line) for line in eights}) == [0, 2]
+    assert sum(1 for line in eights if line[-1] < 21) == 210
+    # They are for searches for lines of eight on 25 numbers, in wheels of 30 numbers or more.
+    assert plane_module.design_for((25, 8, 8, 15)) == eights
+    assert plane_module.design_for((23, 8, 8, 13)) is None and plane_module.design_for((25, 8, 7, 15)) is None
+    assert plane_module.plane_below((30, 10, 10, 18)) == (25, 10, 10, 16)
+    assert not any(plane_module.plane_below(wheel)
+                   for wheel in ((29, 10, 10, 18), (30, 9, 9, 18), (30, 10, 9, 18), (30, 10, 10, 12)))
+
+
+def test_lines_are_chosen_from_a_design_before_the_search_for_the_rest():
+    import unimatrix_zero.layers as layers_module
+    import unimatrix_zero.plane as plane_module
+
+    covered = layers_module.covered_by(12, 8, [([(0, 1, 2, 3, 4, 5), (6, 7, 8, 9, 10, 11)], 6)])
+    left = covered.size - np.count_nonzero(covered)
+    design = list(itertools.combinations(range(12), 4))[::7]
+    # Each line taken has to be worth it: one draw no other covers, or twenty.
+    sizes = []
+    for worth in (1, 20):
+        chosen, after = plane_module.fitted(design, 12, 8, covered, np.random.default_rng(1), worth, 20_000)
+        assert set(chosen) <= set(design) and len(chosen) == len(set(chosen))
+        assert (after == (covered | layers_module.covered_by(12, 8, [(chosen, 4)]))).all()
+        assert np.count_nonzero(after) > np.count_nonzero(covered)
+        sizes.append(len(chosen))
+    assert sizes[0] > sizes[1] > 0
+    # No line is worth more draws than there are; and nothing changes without the compiled changes.
+    assert plane_module.fitted(design, 12, 8, covered, np.random.default_rng(1), covered.size + 1)[0] == []
+    first = plane_module.fitted(design, 12, 8, covered, np.random.default_rng(1), 20, 0)[0]
+    assert first and set(first) <= set(design)
+    # The search for the rest starts from the lines chosen and says so.
+    said = []
+    rest = layers_module.rest_of_wheel((12, 4, 4, 8), covered, 0.2, 1, 4, said.append, design=design)
+    assert (covered | layers_module.covered_by(12, 8, [(rest, 4)])).all()
+    assert f"{left} of {covered.size} draws" in said[0] and "chosen from a design of" in said[0]
+    assert "by full search" in said[0] or "no search needed" in said[0]
+    # A design is only for lines that have to be among the numbers drawn.
+    said = []
+    layers_module.rest_of_wheel((12, 5, 4, 8), np.zeros(comb(12, 8), dtype=bool), 0, 1, 4, said.append, design=design)
+    assert "chosen from a design" not in said[0]
+    # A wheel a layer at a time, the lines for each pair of new numbers chosen first.
+    below = layers_module.more_numbers([tuple(range(6))], (9, 6, 6, 8), (7, 6, 6, 7), seconds=0.2, attempts=1)
+    said = []
+    wheel = layers_module.more_numbers(
+        below, (12, 6, 6, 9), (9, 6, 6, 8), seconds=0.2, attempts=1, note=said.append,
+        design_for=lambda part: list(itertools.combinations(range(9), 4)) if part[1] == 4 else None,
+    )
+    assert count_uncovered(12, 6, 6, 9, wheel) == 0
+    assert sum("chosen from a design of 126" in text for text in said) == 3
+
+
+def test_plane_builds_from_the_wheel_on_25_numbers_with_lines_of_the_design(tmp_path, capsys, monkeypatch):
+    import unimatrix_zero.plane as plane_module
+
+    results = str(tmp_path / "results")
+    monkeypatch.setattr(cli, "LAYER_SECONDS", 0.2)
+    monkeypatch.setattr(cli, "LAYER_WORKERS", 1)
+    # Not a wheel for it: it is built with full search.
+    assert cli.main(["12", "6", "6", "9", "--plane", "--no-report", "--results", str(tmp_path / "other")]) == 0
+    assert "not one to make a layer at a time from a wheel on 25 numbers" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        cli.main(["30", "10", "10", "18", "--plane", "--layers", "--no-report", "--results", results])
+    capsys.readouterr()
+    # The same steps on a small wheel, with a wheel below and a design to stand in.
+    monkeypatch.setattr(plane_module, "plane_below", lambda parameters: (9, 6, 6, 8))
+    monkeypatch.setattr(
+        plane_module, "design_for",
+        lambda part: list(itertools.combinations(range(9), 4)) if part[1] == 4 else None,
+    )
+    assert cli.main(["12", "6", "6", "9", "--plane", "--no-report", "--results", results]) == 0
+    said = capsys.readouterr().out
+    assert "Building 9/6/6/8 first" in said and "From 9/6/6/8 (" in said and "chosen from a design of 126" in said
+    saved = cli.saved_wheel_path(results, (12, 6, 9, 6))
+    assert count_uncovered(12, 6, 6, 9, cli.load_saved_wheel(saved, 12, 6)[0]) == 0
+    with open(saved) as file:
+        assert "lines chosen from the plane of 21 points first" in file.read()
 
 
 def test_an_unfinished_wheel_is_saved_from_several_threads_and_a_refused_save_is_not_the_end(

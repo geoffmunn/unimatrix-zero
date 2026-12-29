@@ -612,6 +612,16 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
         "where the wheels below go down to a single line, and keeps the smaller",
     )
     parser.add_argument(
+        "--plane", action="store_true",
+        help="build the wheel a layer at a time from the wheel on 25 numbers with two fewer "
+        "picked (built with --layers if it is not saved), for wheels with lines of ten that "
+        "have to be among the numbers drawn and 30 numbers or more: the lines with two of the "
+        "added numbers are chosen first from a design on the 25 - eights from the projective "
+        "plane of 21 points, on the numbers in a new order for each pair - and a search adds "
+        "the lines for the few draws they leave; the lines with more of the added numbers "
+        "are searched as with --layers (30/10/10/18 from 25/10/10/16)",
+    )
+    parser.add_argument(
         "--reference", action="store_true",
         help="start from a reference wheel instead of building one: the smallest wheel for "
         f"these numbers in the {REFERENCE_DIRECTORY} directory inside the results directory, "
@@ -670,9 +680,9 @@ def _parse(arguments: Optional[Sequence[str]]) -> argparse.Namespace:
     if options.lonely_power < 0:
         parser.error("--lonely-power cannot be negative.")
     if (options.join + options.symmetric + options.reference + options.coded + options.lonely
-            + options.parts + options.families + options.layers > 1):
-        parser.error("--join, --symmetric, --reference, --coded, --lonely, --parts, --families and "
-                     "--layers are eight ways to come by a wheel; give one.")
+            + options.parts + options.families + options.layers + options.plane > 1):
+        parser.error("--join, --symmetric, --reference, --coded, --lonely, --parts, --families, "
+                     "--layers and --plane are nine ways to come by a wheel; give one.")
     if options.symmetric_pairs <= 0:
         parser.error("--symmetric-pairs must be more than 0.")
     return options
@@ -949,24 +959,28 @@ def layers_tried(wheel: tuple[int, int, int, int], options: argparse.Namespace, 
 
 
 def layers_build(
-    wheel: tuple[int, int, int, int], options: argparse.Namespace
+    wheel: tuple[int, int, int, int], options: argparse.Namespace, designed: bool = False
 ) -> Optional[tuple[list[Ticket], str]]:
     """The wheel made a layer at a time (see layers.py): its lines, and a note of
     what it is made from.  None where it is not a wheel for that.
+
+    `designed` (--plane) starts from the wheel on 25 numbers instead, and the
+    searches for lines of eight on those choose from the eights of the
+    projective plane first (see plane.py).
 
     The wheel on fewer numbers it starts from is the one saved - a wheel kept in a
     folder for its range first - or is built the same way and saved; so are the
     whole wheels the larger searches start from (built with --parts).  Only wheels
     this program built are drawn on."""
-    from . import layers
+    from . import layers, plane
 
     number_range, line_length, picked, guarantee = wheel
     parameters = (number_range, line_length, guarantee, picked)
     if not layers.layered(parameters):
         return None
-    below = layers.level_below(parameters)
+    below = plane.plane_below(parameters) if designed else layers.level_below(parameters)
     if below is None:
-        return [tuple(range(line_length))], "a single line: every number is drawn"
+        return None if designed else ([tuple(range(line_length))], "a single line: every number is drawn")
     if below[0] == below[3]:
         lines: Optional[list[Ticket]] = [tuple(range(line_length))]
     else:
@@ -992,13 +1006,15 @@ def layers_build(
         made = layers.more_numbers(
             lines, parameters, below, LAYER_SECONDS, LAYER_ATTEMPTS, options.seed, note,
             workers=max(1, min(LAYER_WORKERS, (os.cpu_count() or 2) // 2)), tries=LAYER_TRIES,
-            wheel_for=wheel_for,
+            wheel_for=wheel_for, design_for=plane.design_for if designed else None,
         )
     except EngineError as error:
         print(str(error), flush=True)
         return None
     return made, (f"made {LAYERS_RUN} {name} ({len(lines)} lines) with "
-                  f"{number_range - below[0]} numbers added: " + "; ".join(said))
+                  f"{number_range - below[0]} numbers added"
+                  + (", lines chosen from the plane of 21 points first" if designed else "")
+                  + ": " + "; ".join(said))
 
 
 def large_build(wheel: tuple[int, int, int, int], options: argparse.Namespace, command: str) -> int:
@@ -1086,7 +1102,8 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         # --auto: the steps follow from what is saved (see the help text).
         options.optimise = options.weighted = options.swap = True
         if (options.join or options.symmetric or options.reference or options.coded
-                or options.lonely or options.parts or options.families or options.layers):
+                or options.lonely or options.parts or options.families or options.layers
+                or options.plane):
             start = "as asked"
         else:
             auto_parts = True
@@ -1310,14 +1327,16 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                 progress.save()
                 runs.append(made[1])
                 print(f"From smaller wheels: {len(tickets)} lines", flush=True)
-        elif options.layers and (saved or continued):
-            print("--layers only applies to a new build; carrying on from the saved lines.")
-        elif options.layers:
+        elif (options.layers or options.plane) and (saved or continued):
+            print(f"{'--plane' if options.plane else '--layers'} only applies to a new build; "
+                  "carrying on from the saved lines.")
+        elif options.layers or options.plane:
             # A layer at a time from a wheel on fewer numbers (see layers_build).
-            made = layers_build(wheel, options)
+            made = layers_build(wheel, options, designed=options.plane)
             if made is None:
-                print("This wheel is not one to make a layer at a time; building with full search.",
-                      flush=True)
+                print("This wheel is not one to make a layer at a time"
+                      + (" from a wheel on 25 numbers" if options.plane else "")
+                      + "; building with full search.", flush=True)
             else:
                 tickets[:] = made[0]
                 progress.save()
