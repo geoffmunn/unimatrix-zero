@@ -22,6 +22,7 @@ import itertools
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from functools import lru_cache
 from math import comb
 from typing import Callable, Iterator, Optional, Sequence
@@ -264,6 +265,29 @@ def lex_batches(v: int, k: int, max_rows: int = BATCH_ROWS) -> Iterator[np.ndarr
         yield pending[0] if len(pending) == 1 else np.concatenate(pending)
 
 
+# Draws taken as covered before any line is added, for the wheels named (see given_cover).
+_GIVEN: dict[tuple[int, int, int, int], np.ndarray] = {}
+
+
+@contextmanager
+def given_cover(v: int, k: int, t: int, m: int, covered: np.ndarray) -> Iterator[None]:
+    """While this is open, every engine made for the wheel (v, k, t, m) starts with some
+    draws covered already: `covered` says which, true or false for every draw by its
+    rank (see rank_rows).  A search then looks for lines that cover the rest, which is
+    how a wheel is made that only has to finish what other lines have begun (see
+    layers.py); minimum_lines counts the draws that are left.  Not to be nested for the
+    same wheel."""
+    key = (v, k, t, m)
+    covered = np.asarray(covered, dtype=bool)
+    if covered.shape != (comb(v, m),):
+        raise EngineError("The draws covered already do not match the wheel.")
+    _GIVEN[key] = covered
+    try:
+        yield
+    finally:
+        _GIVEN.pop(key, None)
+
+
 def minimum_lines(v: int, k: int, t: int, m: int) -> int:
     """A number of tickets no cover with these parameters can go below.
 
@@ -273,9 +297,13 @@ def minimum_lines(v: int, k: int, t: int, m: int) -> int:
     two numbers to a line and both of them wanted (k == t == 2) the fewest
     there can be is known exactly (see paired_lines).
     """
+    one_ticket = sum(comb(k, j) * comb(v - k, m - j) for j in range(t, min(k, m) + 1))
+    given = _GIVEN.get((v, k, t, m))
+    if given is not None:
+        # Only the draws not covered already count (see given_cover).
+        return -(-(given.size - int(np.count_nonzero(given))) // one_ticket)
     if k == t == 2:
         return sum(comb(size, 2) for size in _group_sizes(v, m - 1))
-    one_ticket = sum(comb(k, j) * comb(v - k, m - j) for j in range(t, min(k, m) + 1))
     bound = -(-comb(v, m) // one_ticket)
     if t == m:
         schoenheim = 1
@@ -453,6 +481,16 @@ class CoverageEngine:
         # score (every one, until a search has shown otherwise).
         self._score_cost = sum(comb(k, s) * s for s in self.sizes)
         self._rescored = self._candidate_count
+        # Draws that count as covered from the start (see given_cover): each as if one
+        # line that is never taken out covered it.
+        given = _GIVEN.get((v, k, t, m))
+        if given is not None and given.any():
+            self._count[given] = 1
+            self._uncovered_flag[given] = 0
+            self.uncovered -= int(np.count_nonzero(given))
+            if self._tables:
+                for batch in lex_batches(v, m):
+                    self._adjust_tables(batch[given[rank_rows(batch)]], -1)
 
     # ------------------------------------------------------------------ state
 

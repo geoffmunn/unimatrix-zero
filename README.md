@@ -56,6 +56,35 @@ can be put there under such a name and is read too, as is a
 `Wheel 10 6 4 4.txt` saved by an earlier version when nothing else is saved for
 those numbers.
 
+The wheels to keep can be sorted into folders by range inside the results
+directory: `results/v=10` for every wheel on 10 numbers, `results/v=9`, and so
+on. Such a folder holds the one wheel kept for each set of numbers, the best
+this program has made; `results` itself is for everything else - wheels not
+moved into a folder yet, trials, and wheels saved for comparison.
+
+- **Reading.** The wheels in these folders are found as those in `results`
+  itself are, by every command that reads a saved wheel: the one for the
+  numbers asked for, and the smaller wheels a wheel is put together from
+  (`--parts`, `--auto`, `--join`, the planner). A smaller wheel that is kept
+  in such a folder is drawn on and not built again. Of all the wheels saved
+  for the same numbers the smallest is the one used, and of two as small the
+  one kept. `results/reference` can be sorted the same way.
+- **Saving.** A wheel with fewer lines than the one kept takes its place: it
+  is saved in that folder and the file it replaces is removed, so the folder
+  still holds one wheel for those numbers. Any other wheel is saved in
+  `results` itself and the wheel kept is left as it is: a wheel no smaller
+  (one built again with `--overwrite`, say), and a wheel with none kept for
+  its numbers - move that one into its folder yourself to keep it.
+- A wheel that came from a reference wheel (`--reference`, or a wheel put
+  together from smaller wheels in `results/reference`) is not this program's
+  own work and never takes the place of a wheel kept; it is saved in `results`.
+- A run that finds nothing smaller than the wheel kept is noted in its file,
+  as for any saved wheel.
+
+One other folder is looked in: `results/scouted`, where `--parts` saves the small
+wheels it builds quickly to plan with (see From smaller wheels). They are wheels to
+plan and build with, not the wheels saved for their numbers.
+
 | Option | Effect |
 |--------|--------|
 | `--auto` | Choose the steps from what is saved and run them in turn, keeping the smallest wheel (see Which command to use). |
@@ -74,13 +103,15 @@ those numbers.
 | `--lonely` | Build the wheel by full search with the lonely draws weighted up (see Lonely draws first): for wheels where Line length equals Picked and Guarantee is smaller, such as 22/10/8/10. A few lines in a hundred fewer than full search; several times as long. |
 | `--families` | Build the wheel a family of lines at a time (see Families of lines): for wheels where a line has to be among the numbers drawn (Guarantee equal to Line length) and Range is 31 at most, however many draws there are, such as 30/10/10/15. `--auto` does this as well where it applies. |
 | `--parts` | Build the wheel from smaller wheels on separate groups of its numbers (see From smaller wheels): the best split is planned, the smaller wheels that carry most of the lines are built with `--symmetric` and `--weighted` and saved, and the wheel is put together from them. `--auto` does this as well as its direct build. |
+| `--layers` | Build the wheel a layer at a time (see A layer at a time): for wheels where a line has to be among the numbers drawn (Guarantee equal to Line length) and most of the numbers are drawn, such as 19/10/10/14. It starts from a wheel on fewer numbers - built the same way and saved, or one already saved - and adds lines that cover only what that wheel leaves. |
+| `--plane` | Build the wheel a layer at a time from the wheel on 25 numbers (see Lines from a plane): for wheels with lines of ten that have to be among the numbers drawn (Guarantee equal to Line length) and a Range of 30 or more, such as 30/10/10/18. The lines with two of the added numbers are chosen from the eights of the projective plane of 21 points, and a search adds the few lines still needed. |
 | `--lonely-power POWER` | With `--lonely`: how steeply a draw's weight rises as the uncovered draws around it get fewer (default 1.5; 0 is plain full search). |
 | `--seed NUMBER` | The seed of the random choices of `--symmetric`, `--coded`, `--weighted` and `--swap` (default 2). The same seed gives the same wheel every time; another seed gives another wheel. |
 | `--overwrite` | Build the wheel again even if one is already saved (otherwise nothing is built). A wheel saved with the same line count is replaced; others are kept. |
 | `--restart` | Start again from nothing even if an unfinished build of this wheel was saved (see below). |
 | `--report` | Build nothing: add a coverage report to the wheel already saved for these numbers, replacing any report it has. |
 | `--no-report` | Save a new wheel without a coverage report. |
-| `--results DIRECTORY` | Save somewhere other than `results`. |
+| `--results DIRECTORY` | Save somewhere other than `results`. Saved wheels are read from the directory and from the folders in it named for a range (`v=10`); a wheel smaller than the one kept in such a folder takes its place there. |
 
 ### Which command to use
 
@@ -103,12 +134,17 @@ It looks at what is there and says what it chose:
 In every case it then puts the wheel together from smaller wheels as well
 (`--parts`), and where `--lonely` applies (Line length equal to Picked, and a
 smaller Guarantee) builds it that way too, and where `--families` applies
-(Guarantee equal to Line length, Range 31 at most) that way as well, keeps the
+(Guarantee equal to Line length, Range 31 at most) that way as well, and where
+`--layers` applies (Guarantee equal to Line length, and the wheels below go
+down to a single line) a layer at a time too, keeps the
 smallest, and goes on to `--optimise`, then `--weighted`, then `--swap`. The
 lonely-draws-first build and the build from families of lines give the same
 wheel every time, so each is noted on the wheel's record and not run again for
 a wheel that has it there; the first can take hours for a large wheel (about
-ten for 30/10/8/10), the second most of an hour (30/10/10/15). A wheel with
+ten for 30/10/8/10), the second most of an hour (30/10/10/15). The build a
+layer at a time is noted with the wheel below it started from, and run again
+only when a smaller wheel below has been saved since; it takes seconds for a
+small wheel and over an hour for 30/10/10/19. A wheel with
 more draws than the machine can keep track of (40/10/10/20) is put together
 from smaller wheels and nothing else is tried (see Wheels too large to
 search). A wheel with as few lines as any wheel can
@@ -706,6 +742,146 @@ running `--parts --overwrite` again gives a smaller wheel.
 `--auto` does this for a new wheel as well as its direct build, and keeps the
 smaller of the two.
 
+The plan can only count on wheels that are saved, and for a wheel that is not
+it guesses high, so a split nobody has built the parts of is never chosen.
+For a wheel with more than 100,000 draws `--parts` therefore scouts first: it
+plans as if every wheel not yet saved had the fewest lines it could have,
+builds the wheels that plan leans on quickly (`--weighted --weighted-effort
+0.001`, a few seconds each), saves them in `results/scouted`, and plans again
+until the plan leans on nothing unbuilt. The wheels the final plan uses are
+then built properly, as above. 30/10/8/20 comes to 13 lines this way: the
+numbers 1 to 14 with a 14/10/8/10 wheel of 5 lines and 15 to 30 with a
+16/10/8/11 wheel of 8, a split that is only found once those two have been
+built.
+
+### A layer at a time
+
+Where a line has to be among the numbers drawn (Guarantee equal to Line
+length) and most of the numbers are drawn, a wheel on fewer numbers is most
+of the wheel already. Take 23/10/10/15 and a 19/10/10/14 wheel on the numbers
+1 to 19. A draw of fifteen with none or one of the numbers 20 to 23 has
+fourteen among 1 to 19, and so a line. A draw with two of them has thirteen
+among 1 to 19; for each pair, lines with the pair and eight numbers from 1 to
+19 are searched that cover the thirteens holding no line yet. Then lines with
+three of the four and seven more, for what the lines so far leave, and lines
+with all four and six more.
+
+```
+python -m unimatrix_zero 19 10 10 14 --layers
+```
+
+`--layers` builds the wheel below first, the same way, down to a single line
+(11/10/10/11: all eleven numbers are drawn), and saves each wheel as it is
+made: 13/10/10/12 (5 lines), 16/10/10/13 (42), 19/10/10/14 (174), 23/10/10/15
+(1391), and 30/10/10/19 from 23/10/10/15 with seven numbers added. A wheel already
+saved for the numbers below - one kept in a folder for its range first - is
+built on as it is, so a better wheel put in the results directory gives a
+better wheel above it. Only wheels this program built are drawn on.
+
+Each search covers the draws left for one set of the new numbers: full
+search, then lines taken out for as long as the others can be rearranged to
+cover everything again (30 seconds a try, four failures in a row to end on), and is run three times,
+the fewest lines kept. The searches of a layer run side by side, on up to eight processes, and each
+runs on the numbers in an order of its own, so that the sets of lines differ
+and leave less for the next layer. With many new numbers the lines need not
+hold all the new numbers of a draw: for draws with five of seven new numbers
+there are seven fours with one in every five, and seven sets of lines do for
+twenty-one fives. A search with 200,000 draws or more also starts from a
+whole wheel for its numbers (built with `--parts` and saved), from which the
+lines not needed are taken out, and the smaller of the two is used.
+
+The searches do well while they are small. 19/10/10/14 comes to 174 lines in
+a quarter of an hour, where the wheel of that size inside the best known
+30/10/10/19 wheel (1853 lines) has 194. 23/10/10/15, whose searches are for
+thirteens from nineteen numbers, comes to 1391 lines - a little under a direct
+build, well over the 850 of the wheel inside the best known - and 30/10/10/19
+on top of it to more than the 2202 lines the other builds come to. The top
+layers themselves are small: on a 23/10/10/15 wheel of 850 lines, 30/10/10/19
+comes to 1765, under the 1853 of the best known. So the wheel to improve, or
+to put in the results directory if you have a better one, is 23/10/10/15.
+
+`--auto` makes a wheel a layer at a time as well, and keeps the smaller,
+where the wheels below go down to a single line and none has more than
+sixty sets of new numbers to search for (30/10/10/19 does; 30/10/10/18, with
+sixty-four, does not, and is made this way only with `--layers`). A search
+with fewer than 1,500 draws gets less than its thirty seconds a try, in
+proportion, so small wheels take seconds.
+
+The wheel below is the one that leaves the next fewer numbers out of a draw
+in the row 0, 1, 3, 5, 8, 11, 15 - as long as that wheel can itself be made
+from a single line up. For 30/10/10/18, which leaves twelve out, the wheel
+leaving eleven out would be 22/10/10/11, which cannot; so it is made from
+23/10/10/15 (eight out) with seven numbers added. 25/10/10/16 (nine out) is
+made from 23/10/10/15 too, with two numbers added: 1240 lines on the wheel
+of 850.
+
+### Lines from a plane
+
+The best known 30/10/10/18 wheel (4001 lines) is made of 25 numbers and five
+more, and its lines with two of the five are not found one at a time: they
+are eights taken from the projective plane of 21 points. `--plane` builds a
+wheel the same way, from the plane itself:
+
+```
+python -m unimatrix_zero 30 10 10 18 --plane
+```
+
+It is `--layers` with two differences. The wheel below is the one on 25
+numbers with two fewer picked (25/10/10/16 for 30/10/10/18: built with
+`--layers` if it is not saved, or taken as saved), so that the first new
+lines are for the draws with three of the new numbers, and those lines hold
+two of them: four pairs of the five new numbers, with one in every three,
+each pair with eights of the 25.
+
+And the eights are chosen before any search. 21 of the 25 numbers are taken
+as the points of the plane over the field of four elements - 21 lines of five
+points, any two lines meeting in one point - and the eights to choose from are
+
+- two lines without the point they share: 210 eights;
+- a hyperoval (six points, no three of them on a line: there are 168) with two
+  of the four numbers that are not points: 1008 eights.
+
+For each pair of new numbers the plane is put on the 25 numbers in a new
+order, and the eights are chosen that cover the most of the draws of fifteen
+the wheel below leaves - about a million of 3.3 million for 25/10/10/16 -
+each one kept only if it covers forty draws no other does (a line worth less
+is better left to the search). The choice is then changed a line at a time,
+five million changes, for as long as it gets better. About 435 eights are
+left, and they cover all but some 1,800 of the million draws; a search of the
+usual kind finds the forty or so lines for those.
+
+Because each pair has the plane on the numbers in another order, the sets of
+lines differ, and the draws with four of the new numbers - which two or three
+of the pairs' lines reach - are mostly covered already. The lines for those,
+and for the draws with all five, are searched as with `--layers`.
+
+On the 25/10/10/16 wheel of 1240 lines, 30/10/10/18 comes to 3854 lines,
+under the 4001 of the best known and the 4285 `--layers` reaches from
+23/10/10/15:
+
+| Lines | Count |
+| --- | --- |
+| 25/10/10/16, none of the new numbers | 1240 |
+| Two of them, four pairs (about 434 eights of the plane and 41 to 51 searched lines each) | 476, 478, 486, 475 |
+| Four of them, five sets | 94, 94, 164, 164, 158 |
+| All five | 25 |
+
+The pairs were 26 and 27, 26 and 28, 27 and 28, and 29 and 30. The two fours
+that hold 26, 27 and 28 are reached by three of the pairs' sets of lines and
+have under 10,000 draws left; the other three, reached by two, have about
+70,000. The build takes some hours: most of it is the
+searches for the fours, each of which also tries a whole 25/6/6/14 wheel with
+the lines not needed taken out (see A layer at a time), which here never came
+out smaller. The wheel below matters as it does for `--layers`: 25/10/10/16
+is made from 23/10/10/15 with two numbers added, and the 1240 lines stand on
+a 23/10/10/15 wheel of 850.
+
+`--plane` applies where a line has ten numbers, all of which have to be among
+those drawn, and the range is 30 or more; only 30/10/10/18 has been built
+with it. The plane is made in the program from the arithmetic of the field,
+and nothing is read from the best known wheel. Without numba the first
+choice of eights is kept as it is, which leaves the search more to do.
+
 ### Joining two saved wheels
 
 A wheel can be built from two wheels already saved, both of one number fewer:
@@ -867,7 +1043,8 @@ and it is complete by that argument: nothing has to be checked draw by draw.
 
 The smaller wheels are made the same way, down to wheels of one line, lines
 with no number in common, and **the wheels saved in the results directory**
-(and its `reference` directory). Those are what decide the size: the wheel is a
+(with its folders for a range, such as `results/v=10`, and its `reference`
+directory). Those are what decide the size: the wheel is a
 sum of products of its parts, so every line saved in a part is saved many times
 over in the whole.
 
