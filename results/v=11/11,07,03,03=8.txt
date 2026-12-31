@@ -1,0 +1,51 @@
+Unimatrix Zero
+Version: 1.1.0
+
+Range: 11
+Line length: 7
+Picked: 3
+Cover: 3
+
+*****
+1 (21.21%): 1 2 3 4 5 10 11
+2 (30.3%): 1 2 3 4 6 10 11
+3 (39.39%): 1 2 3 4 7 10 11
+4 (48.48%): 1 2 3 4 8 10 11
+5 (57.58%): 1 2 3 4 9 10 11
+6 (75.76%): 1 4 5 6 7 8 9
+7 (87.88%): 2 3 5 6 7 8 9
+8 (100.0%): 5 6 7 8 9 10 11
+*****
+Total number of lines: 8
+Time taken: 2 hours, 43 minutes, 52 seconds
+Optimisation runs:
+  1: 8 to 8 lines in 5 minutes, 0 seconds (30 seconds per attempt, stop after 10 failed attempts)
+  2: 8 to 8 lines in 1.27 seconds (weighted searches, effort 1, seed 2)
+  3: 8 to 8 lines in 2 hours, 9 minutes, 13 seconds (swap search, effort 1, seed 2)
+Commands (the version each ran under in brackets):
+  1: [1.1.0] python -m unimatrix_zero 11 7 3 3 --auto
+*****
+Coverage report (version: 1.1.0)
+
+Guarantee MET: at least 3 right on one line when 3 numbers are picked from 1 to 11, for all 165 combinations.
+
+Hits   | Tested | Covered | Percent | Most hits | Fewest hits | Average hits |
+------------------------------------------------------------------------------
+2 if 2 | 55     | 55      | 100.00  | 6         | 2           | 3.05         |
+2 if 3 | 165    | 165     | 100.00  | 7         | 3           | 5.77         |
+3 if 3 | 165    | 165     | 100.00  | 5         | 1           | 1.70         |
+------------------------------------------------------------------------------
+
+"A if B": lines with at least A numbers right when B numbers are picked.
+Tested: every combination of B numbers from the range.
+Covered: combinations that have at least one such line.
+Most / Fewest / Average hits: such lines for the best, worst and average combination.
+
+Best line for each combination of 3 picked numbers:
+  3 right: 165 (100.00%)
+
+Lines: 8 (0 repeated)
+No wheel for these numbers can have fewer than 7 lines (a floor from counting, not necessarily reachable).
+Lines each number is on (fewest 4, most 6):
+  1:6 2:6 3:6 4:6 5:4 6:4 7:4 8:4 9:4 10:6
+  11:6

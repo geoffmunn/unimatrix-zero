@@ -1,0 +1,78 @@
+Unimatrix Zero
+Version: 1.1.0
+
+Range: 11
+Line length: 6
+Picked: 4
+Cover: 4
+
+*****
+1 (4.55%): 1 2 3 4 10 11
+2 (8.79%): 1 2 3 5 6 11
+3 (12.73%): 1 2 3 6 8 10
+4 (16.97%): 1 2 3 7 9 10
+5 (20.91%): 1 2 4 5 7 11
+6 (25.15%): 1 2 4 6 8 9
+7 (27.88%): 1 2 5 7 9 10
+8 (31.21%): 1 2 5 8 10 11
+9 (33.03%): 1 2 5 9 10 11
+10 (36.36%): 1 2 6 7 8 11
+11 (40.0%): 1 3 4 5 6 10
+12 (43.03%): 1 3 4 6 7 11
+13 (46.97%): 1 3 4 8 9 11
+14 (50.3%): 1 3 5 6 7 8
+15 (52.73%): 1 3 5 6 8 9
+16 (54.24%): 1 4 5 6 8 9
+17 (58.18%): 1 4 7 8 9 10
+18 (61.82%): 1 6 7 9 10 11
+19 (65.76%): 2 3 4 5 7 8
+20 (68.79%): 2 3 4 5 9 10
+21 (71.82%): 2 3 4 6 7 9
+22 (75.15%): 2 3 7 8 9 11
+23 (78.18%): 2 4 5 6 7 10
+24 (80.91%): 2 4 6 9 10 11
+25 (83.33%): 2 4 7 8 10 11
+26 (85.76%): 2 5 6 8 9 10
+27 (88.18%): 3 4 5 7 9 11
+28 (90.61%): 3 4 6 7 8 10
+29 (93.33%): 3 5 7 8 10 11
+30 (96.06%): 3 6 8 9 10 11
+31 (98.18%): 4 5 6 8 10 11
+32 (100.0%): 5 6 7 8 9 11
+*****
+Total number of lines: 32
+Time taken: 3 hours, 5 minutes, 31 seconds
+Optimisation runs:
+  1: 33 to 32 lines in 5 minutes, 32 seconds (30 seconds per attempt, stop after 10 failed attempts)
+  2: 32 to 32 lines in 1.03 seconds (weighted searches, effort 1, seed 2)
+  3: 32 to 32 lines in 2 hours, 37 minutes, 42 seconds (swap search, effort 1, seed 2)
+Commands (the version each ran under in brackets):
+  1: [1.1.0] python -m unimatrix_zero 11 6 4 4 --auto
+*****
+Coverage report (version: 1.1.0)
+
+Guarantee MET: at least 4 right on one line when 4 numbers are picked from 1 to 11, for all 330 combinations.
+
+Hits   | Tested | Covered | Percent | Most hits | Fewest hits | Average hits |
+------------------------------------------------------------------------------
+2 if 2 | 55     | 55      | 100.00  | 11        | 8           | 8.73         |
+2 if 3 | 165    | 165     | 100.00  | 22        | 16          | 18.42        |
+3 if 3 | 165    | 165     | 100.00  | 6         | 3           | 3.88         |
+2 if 4 | 330    | 330     | 100.00  | 29        | 23          | 25.70        |
+3 if 4 | 330    | 330     | 100.00  | 14        | 5           | 11.15        |
+4 if 4 | 330    | 330     | 100.00  | 4         | 1           | 1.45         |
+------------------------------------------------------------------------------
+
+"A if B": lines with at least A numbers right when B numbers are picked.
+Tested: every combination of B numbers from the range.
+Covered: combinations that have at least one such line.
+Most / Fewest / Average hits: such lines for the best, worst and average combination.
+
+Best line for each combination of 4 picked numbers:
+  4 right: 330 (100.00%)
+
+Lines: 32 (0 repeated)
+No wheel for these numbers can have fewer than 26 lines (a floor from counting, not necessarily reachable).
+Lines each number is on (fewest 17, most 18):
+  1:18 2:18 3:17 4:17 5:17 6:18 7:17 8:18 9:17 10:18
+  11:17

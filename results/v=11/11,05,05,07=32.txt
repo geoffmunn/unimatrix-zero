@@ -7,46 +7,47 @@ Picked: 7
 Cover: 5
 
 *****
-1 (4.55%): 1 2 3 4 10
-2 (8.79%): 1 2 3 7 8
-3 (13.03%): 1 2 4 5 9
-4 (16.97%): 1 2 5 8 11
-5 (20.91%): 1 2 6 7 9
-6 (24.55%): 1 2 6 10 11
-7 (28.48%): 1 3 5 6 8
-8 (30.91%): 1 3 5 6 9
-9 (34.24%): 1 3 5 7 10
-10 (37.58%): 1 3 7 9 11
-11 (40.91%): 1 4 5 7 11
-12 (44.55%): 1 4 6 8 9
-13 (46.97%): 1 5 6 8 10
-14 (49.7%): 1 7 8 9 10
-15 (53.94%): 2 3 4 6 11
-16 (56.97%): 2 3 5 7 11
-17 (60.3%): 2 3 5 9 10
-18 (63.33%): 2 3 6 8 9
-19 (66.97%): 2 4 5 6 7
-20 (70.61%): 2 4 7 8 10
-21 (73.94%): 2 4 8 9 11
-22 (76.36%): 2 5 6 8 10
-23 (79.39%): 2 7 9 10 11
-24 (82.42%): 3 4 5 8 9
-25 (85.45%): 3 4 6 10 11
-26 (87.27%): 3 4 8 10 11
-27 (89.7%): 3 6 7 8 10
-28 (91.21%): 3 8 9 10 11
-29 (93.64%): 4 5 9 10 11
-30 (96.06%): 4 6 7 8 11
-31 (97.88%): 4 6 7 9 10
-32 (100.0%): 5 6 7 9 11
+1 (4.55%): 1 2 3 8 10
+2 (9.09%): 1 2 4 5 11
+3 (13.03%): 1 2 5 7 10
+4 (17.27%): 1 2 6 7 9
+5 (20.0%): 1 2 6 8 9
+6 (24.24%): 1 3 4 7 9
+7 (27.88%): 1 3 4 8 11
+8 (31.52%): 1 3 5 9 11
+9 (34.55%): 1 3 7 10 11
+10 (38.48%): 1 4 5 6 10
+11 (41.52%): 1 4 5 7 8
+12 (44.24%): 1 5 8 9 10
+13 (47.58%): 1 6 7 8 11
+14 (49.09%): 1 6 8 9 10
+15 (53.03%): 2 3 4 5 9
+16 (56.97%): 2 3 4 6 7
+17 (60.3%): 2 3 5 6 8
+18 (63.03%): 2 3 5 7 11
+19 (66.06%): 2 3 6 9 10
+20 (69.7%): 2 4 6 10 11
+21 (73.03%): 2 4 7 8 10
+22 (75.15%): 2 4 9 10 11
+23 (76.97%): 2 5 6 10 11
+24 (80.61%): 2 7 8 9 11
+25 (83.33%): 3 4 6 9 11
+26 (86.06%): 3 5 7 8 9
+27 (88.48%): 3 5 8 10 11
+28 (90.61%): 3 6 7 8 10
+29 (93.33%): 4 5 6 7 11
+30 (95.76%): 4 5 6 8 9
+31 (97.88%): 4 7 9 10 11
+32 (100.0%): 5 6 7 9 10
 *****
 Total number of lines: 32
-Time taken: 1 hour, 23 minutes, 55 seconds
+Time taken: 5 hours, 56 minutes, 53 seconds
 Optimisation runs:
   1: whole families of lines round a ring, the lonely draws first (power 0, 110 ways) gave 55 lines, not fewer than the 33 there were
-  2: 33 to 32 lines in 5 minutes, 32 seconds (30 seconds per attempt, stop after 10 failed attempts)
-  3: 32 to 32 lines in 0.25 seconds (weighted searches, effort 1, seed 2)
-  4: 32 to 32 lines in 1 hour, 9 minutes, 15 seconds (swap search, effort 1, seed 2)
+  2: a layer at a time from 9/5/5/6 (25 lines) gave 37 lines, not fewer than the 33 there were
+  3: 33 to 32 lines in 5 minutes, 31 seconds (30 seconds per attempt, stop after 10 failed attempts)
+  4: 32 to 32 lines in 1.99 seconds (weighted searches, effort 1, seed 2)
+  5: 32 to 32 lines in 4 hours, 56 minutes, 27 seconds (swap search, effort 1, seed 2)
 Commands (the version each ran under in brackets):
   1: [1.1.0] python -m unimatrix_zero 11 5 5 7 --auto
 *****
@@ -87,5 +88,5 @@ Best line for each combination of 7 picked numbers:
 Lines: 32 (0 repeated)
 No wheel for these numbers can have fewer than 22 lines (a floor from counting, not necessarily reachable).
 Lines each number is on (fewest 14, most 15):
-  1:14 2:15 3:15 4:14 5:14 6:15 7:14 8:15 9:15 10:15
+  1:14 2:15 3:14 4:14 5:15 6:15 7:15 8:14 9:15 10:15
   11:14

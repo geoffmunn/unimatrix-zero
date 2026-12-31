@@ -38,13 +38,8 @@ Cover: 3
 29 (100.0%): 8 9 11
 *****
 Total number of lines: 29
-Time taken: 2 hours, 18 minutes, 47 seconds
+Time taken: 1 hour, 12 minutes, 35 seconds
 Optimisation runs:
   1: 30 to 29 lines in 2.62 seconds (weighted searches, effort 1, seed 2)
-  2: whole families of lines round a ring, the lonely draws first (power 0, 110 ways) gave 55 lines, not fewer than the 29 there were
-  3: 29 to 29 lines in 5 minutes, 0 seconds (30 seconds per attempt, stop after 10 failed attempts)
-  4: 29 to 29 lines in 0.26 seconds (weighted searches, effort 1, seed 2)
-  5: 29 to 29 lines in 1 hour, 1 minute, 11 seconds (swap search, effort 1, seed 2)
 Commands (the version each ran under in brackets):
   1: [1.1.0] python -m unimatrix_zero 11 3 3 5 --symmetric --weighted --no-report
-  2: [1.1.0] python -m unimatrix_zero 11 3 3 5 --auto

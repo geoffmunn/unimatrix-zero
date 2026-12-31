@@ -1,0 +1,23 @@
+Unimatrix Zero
+Version: 1.1.0
+
+Range: 11
+Line length: 8
+Picked: 4
+Cover: 3
+
+*****
+1 (72.12%): 1 2 4 6 8 9 10 11
+2 (97.27%): 1 3 5 6 7 8 10 11
+3 (100.0%): 2 3 4 5 7 9 10 11
+*****
+Total number of lines: 3
+Time taken: 1 hour, 38 minutes, 0 seconds
+Optimisation runs:
+  1: 3 to 3 lines in 6.82 seconds (weighted searches, effort 1, seed 2)
+  2: 3 to 3 lines in 5 minutes, 4 seconds (30 seconds per attempt, stop after 10 failed attempts)
+  3: 3 to 3 lines in 4.38 seconds (weighted searches, effort 1, seed 2)
+  4: 3 to 3 lines in 1 hour, 30 minutes, 39 seconds (swap search, effort 1, seed 2)
+Commands (the version each ran under in brackets):
+  1: [1.1.0] python -m unimatrix_zero 11 8 3 4 --symmetric --weighted --symmetric-seconds 30 --seed 2 --no-report
+  2: [1.1.0] python -m unimatrix_zero 11 8 3 4 --auto

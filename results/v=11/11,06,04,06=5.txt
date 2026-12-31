@@ -1,0 +1,60 @@
+Unimatrix Zero
+Version: 1.1.0
+
+Range: 11
+Line length: 6
+Picked: 6
+Cover: 4
+
+*****
+1 (39.18%): 1 2 3 4 10 11
+2 (78.35%): 1 5 6 7 8 9
+3 (91.34%): 2 5 6 7 8 9
+4 (97.84%): 3 5 6 7 8 9
+5 (100.0%): 4 5 6 7 8 9
+*****
+Total number of lines: 5
+Time taken: 2 hours, 26 minutes, 16 seconds
+Optimisation runs:
+  1: full search with the lonely draws weighted up (power 1.5) gave 5 lines, not fewer than the 5 there were
+  2: 5 to 5 lines in 5 minutes, 1 second (30 seconds per attempt, stop after 10 failed attempts)
+  3: 5 to 5 lines in 11.24 seconds (weighted searches, effort 1, seed 2)
+  4: 5 to 5 lines in 1 hour, 44 minutes, 10 seconds (swap search, effort 1, seed 2)
+Commands (the version each ran under in brackets):
+  1: [1.1.0] python -m unimatrix_zero 11 6 4 6 --auto
+*****
+Coverage report (version: 1.1.0)
+
+Guarantee MET: at least 4 right on one line when 6 numbers are picked from 1 to 11, for all 462 combinations.
+
+Hits   | Tested | Covered | Percent | Most hits | Fewest hits | Average hits |
+------------------------------------------------------------------------------
+2 if 2 | 55     | 45      | 81.82   | 4         | 0           | 1.36         |
+2 if 3 | 165    | 165     | 100.00  | 4         | 1           | 2.88         |
+3 if 3 | 165    | 70      | 42.42   | 4         | 0           | 0.61         |
+2 if 4 | 330    | 330     | 100.00  | 5         | 1           | 4.02         |
+3 if 4 | 330    | 320     | 96.97   | 4         | 0           | 1.74         |
+4 if 4 | 330    | 60      | 18.18   | 4         | 0           | 0.23         |
+2 if 5 | 462    | 462     | 100.00  | 5         | 1           | 4.66         |
+3 if 5 | 462    | 462     | 100.00  | 4         | 1           | 3.04         |
+4 if 5 | 462    | 252     | 54.55   | 4         | 0           | 0.88         |
+2 if 6 | 462    | 462     | 100.00  | 5         | 1           | 4.94         |
+3 if 6 | 462    | 462     | 100.00  | 5         | 1           | 4.12         |
+4 if 6 | 462    | 462     | 100.00  | 4         | 1           | 1.96         |
+------------------------------------------------------------------------------
+
+"A if B": lines with at least A numbers right when B numbers are picked.
+Tested: every combination of B numbers from the range.
+Covered: combinations that have at least one such line.
+Most / Fewest / Average hits: such lines for the best, worst and average combination.
+
+Best line for each combination of 6 picked numbers:
+  4 right: 355 (76.84%)
+  5 right: 102 (22.08%)
+  6 right: 5 (1.08%)
+
+Lines: 5 (0 repeated)
+No wheel for these numbers can have fewer than 3 lines (a floor from counting, not necessarily reachable).
+Lines each number is on (fewest 1, most 4):
+  1:2 2:2 3:2 4:2 5:4 6:4 7:4 8:4 9:4 10:1
+  11:1
