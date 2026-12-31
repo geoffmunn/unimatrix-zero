@@ -1,0 +1,73 @@
+Unimatrix Zero
+Version: 1.1.0
+
+Range: 11
+Line length: 4
+Picked: 7
+Cover: 4
+
+*****
+1 (10.61%): 1 2 3 4
+2 (19.7%): 1 2 5 9
+3 (24.55%): 1 2 6 9
+4 (31.52%): 1 3 9 10
+5 (38.18%): 1 4 5 10
+6 (41.21%): 1 4 6 10
+7 (50.0%): 1 7 8 11
+8 (57.88%): 2 3 5 10
+9 (61.82%): 2 3 6 10
+10 (66.67%): 2 4 9 10
+11 (71.82%): 2 7 8 11
+12 (78.48%): 3 4 5 9
+13 (81.52%): 3 4 6 9
+14 (88.18%): 5 6 7 8
+15 (93.03%): 5 6 7 11
+16 (97.88%): 5 6 8 11
+17 (100.0%): 7 8 10 11
+*****
+Total number of lines: 17
+Time taken: 1 hour, 16 minutes, 19 seconds
+Optimisation runs:
+  1: whole families of lines round a ring, the lonely draws first (power 0, 110 ways) gave 55 lines, not fewer than the 17 there were
+  2: 17 to 17 lines in 5 minutes, 0 seconds (30 seconds per attempt, stop after 10 failed attempts)
+  3: 17 to 17 lines in 0.36 seconds (weighted searches, effort 1, seed 2)
+  4: 17 to 17 lines in 56 minutes, 32 seconds (swap search, effort 1, seed 2)
+Commands (the version each ran under in brackets):
+  1: [1.1.0] python -m unimatrix_zero 11 4 4 7 --auto
+*****
+Coverage report (version: 1.1.0)
+
+Guarantee MET: at least 4 right on one line when 7 numbers are picked from 1 to 11, for all 330 combinations.
+
+Hits   | Tested | Covered | Percent | Most hits | Fewest hits | Average hits |
+------------------------------------------------------------------------------
+2 if 2 | 55     | 46      | 83.64   | 4         | 0           | 1.85         |
+2 if 3 | 165    | 165     | 100.00  | 9         | 3           | 4.74         |
+3 if 3 | 165    | 59      | 35.76   | 3         | 0           | 0.41         |
+2 if 4 | 330    | 330     | 100.00  | 13        | 5           | 7.98         |
+3 if 4 | 330    | 288     | 87.27   | 6         | 0           | 1.49         |
+4 if 4 | 330    | 17      | 5.15    | 1         | 0           | 0.05         |
+2 if 5 | 462    | 462     | 100.00  | 14        | 6           | 11.08        |
+3 if 5 | 462    | 462     | 100.00  | 7         | 1           | 3.35         |
+4 if 5 | 462    | 110     | 23.81   | 3         | 0           | 0.26         |
+2 if 6 | 462    | 462     | 100.00  | 16        | 10          | 13.65        |
+3 if 6 | 462    | 462     | 100.00  | 11        | 3           | 5.92         |
+4 if 6 | 462    | 275     | 59.52   | 4         | 0           | 0.77         |
+2 if 7 | 330    | 330     | 100.00  | 17        | 11          | 15.51        |
+3 if 7 | 330    | 330     | 100.00  | 12        | 4           | 9.02         |
+4 if 7 | 330    | 330     | 100.00  | 7         | 1           | 1.80         |
+------------------------------------------------------------------------------
+
+"A if B": lines with at least A numbers right when B numbers are picked.
+Tested: every combination of B numbers from the range.
+Covered: combinations that have at least one such line.
+Most / Fewest / Average hits: such lines for the best, worst and average combination.
+
+Best line for each combination of 7 picked numbers:
+  4 right: 330 (100.00%)
+
+Lines: 17 (0 repeated)
+No wheel for these numbers can have fewer than 10 lines (a floor from counting, not necessarily reachable).
+Lines each number is on (fewest 5, most 7):
+  1:7 2:7 3:6 4:6 5:7 6:7 7:5 8:5 9:6 10:7
+  11:5

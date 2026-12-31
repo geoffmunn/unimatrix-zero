@@ -1,0 +1,109 @@
+Unimatrix Zero
+Version: 1.1.0
+
+Range: 11
+Line length: 3
+Picked: 4
+Cover: 3
+
+*****
+1 (2.42%): 1 2 3
+2 (4.55%): 1 2 4
+3 (6.36%): 1 2 5
+4 (7.88%): 1 2 6
+5 (9.09%): 1 2 7
+6 (10.0%): 1 2 8
+7 (12.12%): 1 3 4
+8 (13.94%): 1 3 5
+9 (15.45%): 1 3 6
+10 (16.67%): 1 3 7
+11 (17.58%): 1 3 8
+12 (19.39%): 1 4 5
+13 (20.91%): 1 4 6
+14 (22.12%): 1 4 7
+15 (23.03%): 1 4 8
+16 (25.45%): 1 9 10
+17 (27.58%): 1 9 11
+18 (29.7%): 1 10 11
+19 (31.82%): 2 3 4
+20 (33.64%): 2 3 5
+21 (35.15%): 2 3 6
+22 (36.36%): 2 3 7
+23 (37.27%): 2 3 8
+24 (39.09%): 2 4 5
+25 (40.61%): 2 4 6
+26 (41.82%): 2 4 7
+27 (42.73%): 2 4 8
+28 (44.85%): 2 9 10
+29 (46.67%): 2 9 11
+30 (48.48%): 2 10 11
+31 (50.3%): 3 4 5
+32 (51.82%): 3 4 6
+33 (53.03%): 3 4 7
+34 (53.94%): 3 4 8
+35 (55.76%): 3 9 10
+36 (57.27%): 3 9 11
+37 (58.79%): 3 10 11
+38 (60.3%): 4 9 10
+39 (61.52%): 4 9 11
+40 (62.73%): 4 10 11
+41 (65.15%): 5 6 7
+42 (67.27%): 5 6 8
+43 (69.09%): 5 6 9
+44 (70.61%): 5 6 10
+45 (71.82%): 5 6 11
+46 (73.94%): 5 7 8
+47 (75.76%): 5 7 9
+48 (77.27%): 5 7 10
+49 (78.48%): 5 7 11
+50 (80.3%): 5 8 9
+51 (81.82%): 5 8 10
+52 (83.03%): 5 8 11
+53 (85.15%): 6 7 8
+54 (86.97%): 6 7 9
+55 (88.48%): 6 7 10
+56 (89.7%): 6 7 11
+57 (91.52%): 6 8 9
+58 (93.03%): 6 8 10
+59 (94.24%): 6 8 11
+60 (96.06%): 7 8 9
+61 (97.58%): 7 8 10
+62 (98.79%): 7 8 11
+63 (100.0%): 9 10 11
+*****
+Total number of lines: 63
+Time taken: 2 hours, 39 minutes, 39 seconds
+Optimisation runs:
+  1: whole families of lines round a ring, the lonely draws first (power 0, 110 ways) gave 110 lines, not fewer than the 63 there were
+  2: 63 to 63 lines in 5 minutes, 0 seconds (30 seconds per attempt, stop after 10 failed attempts)
+  3: 63 to 63 lines in 0.27 seconds (weighted searches, effort 1, seed 2)
+  4: 63 to 63 lines in 1 hour, 46 minutes, 46 seconds (swap search, effort 1, seed 2)
+Commands (the version each ran under in brackets):
+  1: [1.1.0] python -m unimatrix_zero 11 3 3 4 --auto
+*****
+Coverage report (version: 1.1.0)
+
+Guarantee MET: at least 3 right on one line when 4 numbers are picked from 1 to 11, for all 330 combinations.
+
+Hits   | Tested | Covered | Percent | Most hits | Fewest hits | Average hits |
+------------------------------------------------------------------------------
+2 if 2 | 55     | 55      | 100.00  | 6         | 2           | 3.44         |
+2 if 3 | 165    | 165     | 100.00  | 16        | 7           | 9.55         |
+3 if 3 | 165    | 63      | 38.18   | 1         | 0           | 0.38         |
+2 if 4 | 330    | 330     | 100.00  | 28        | 13          | 17.56        |
+3 if 4 | 330    | 330     | 100.00  | 4         | 1           | 1.53         |
+------------------------------------------------------------------------------
+
+"A if B": lines with at least A numbers right when B numbers are picked.
+Tested: every combination of B numbers from the range.
+Covered: combinations that have at least one such line.
+Most / Fewest / Average hits: such lines for the best, worst and average combination.
+
+Best line for each combination of 4 picked numbers:
+  3 right: 330 (100.00%)
+
+Lines: 63 (0 repeated)
+No wheel for these numbers can have fewer than 42 lines (a floor from counting, not necessarily reachable).
+Lines each number is on (fewest 15, most 18):
+  1:18 2:18 3:18 4:18 5:18 6:18 7:18 8:18 9:15 10:15
+  11:15

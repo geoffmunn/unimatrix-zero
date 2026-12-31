@@ -1,0 +1,66 @@
+Unimatrix Zero
+Version: 1.1.0
+
+Range: 11
+Line length: 4
+Picked: 11
+Cover: 4
+
+*****
+1 (100.0%): 1 2 3 4
+*****
+Total number of lines: 1
+Time taken: 0 seconds
+Optimisation runs:
+  1: built as One line with no number in common: no wheel can have fewer lines
+Commands (the version each ran under in brackets):
+  1: [1.1.0] python -m unimatrix_zero 11 4 4 11 --auto
+*****
+Coverage report (version: 1.1.0)
+
+Guarantee MET: at least 4 right on one line when 11 numbers are picked from 1 to 11, for all 1 combinations.
+
+Hits    | Tested | Covered | Percent | Most hits | Fewest hits | Average hits |
+-------------------------------------------------------------------------------
+2 if 2  | 55     | 6       | 10.91   | 1         | 0           | 0.11         |
+2 if 3  | 165    | 46      | 27.88   | 1         | 0           | 0.28         |
+3 if 3  | 165    | 4       | 2.42    | 1         | 0           | 0.02         |
+2 if 4  | 330    | 155     | 46.97   | 1         | 0           | 0.47         |
+3 if 4  | 330    | 29      | 8.79    | 1         | 0           | 0.09         |
+4 if 4  | 330    | 1       | 0.30    | 1         | 0           | 0.00         |
+2 if 5  | 462    | 301     | 65.15   | 1         | 0           | 0.65         |
+3 if 5  | 462    | 91      | 19.70   | 1         | 0           | 0.20         |
+4 if 5  | 462    | 7       | 1.52    | 1         | 0           | 0.02         |
+2 if 6  | 462    | 371     | 80.30   | 1         | 0           | 0.80         |
+3 if 6  | 462    | 161     | 34.85   | 1         | 0           | 0.35         |
+4 if 6  | 462    | 21      | 4.55    | 1         | 0           | 0.05         |
+2 if 7  | 330    | 301     | 91.21   | 1         | 0           | 0.91         |
+3 if 7  | 330    | 175     | 53.03   | 1         | 0           | 0.53         |
+4 if 7  | 330    | 35      | 10.61   | 1         | 0           | 0.11         |
+2 if 8  | 165    | 161     | 97.58   | 1         | 0           | 0.98         |
+3 if 8  | 165    | 119     | 72.12   | 1         | 0           | 0.72         |
+4 if 8  | 165    | 35      | 21.21   | 1         | 0           | 0.21         |
+2 if 9  | 55     | 55      | 100.00  | 1         | 1           | 1.00         |
+3 if 9  | 55     | 49      | 89.09   | 1         | 0           | 0.89         |
+4 if 9  | 55     | 21      | 38.18   | 1         | 0           | 0.38         |
+2 if 10 | 11     | 11      | 100.00  | 1         | 1           | 1.00         |
+3 if 10 | 11     | 11      | 100.00  | 1         | 1           | 1.00         |
+4 if 10 | 11     | 7       | 63.64   | 1         | 0           | 0.64         |
+2 if 11 | 1      | 1       | 100.00  | 1         | 1           | 1.00         |
+3 if 11 | 1      | 1       | 100.00  | 1         | 1           | 1.00         |
+4 if 11 | 1      | 1       | 100.00  | 1         | 1           | 1.00         |
+-------------------------------------------------------------------------------
+
+"A if B": lines with at least A numbers right when B numbers are picked.
+Tested: every combination of B numbers from the range.
+Covered: combinations that have at least one such line.
+Most / Fewest / Average hits: such lines for the best, worst and average combination.
+
+Best line for each combination of 11 picked numbers:
+  4 right: 1 (100.00%)
+
+Lines: 1 (0 repeated)
+No wheel for these numbers can have fewer than 1 lines: this one is as small as possible.
+Lines each number is on (fewest 0, most 1):
+  1:1 2:1 3:1 4:1 5:0 6:0 7:0 8:0 9:0 10:0
+  11:0
