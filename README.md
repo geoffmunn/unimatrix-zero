@@ -14,11 +14,20 @@ You are welcome to take this project and extend or improve it - AI contributions
 ## Running
 
 ```
-pip install -r requirements.txt     # numpy and numba; Tk ships with Python
+python -m pip install -r requirements.txt
 python -m unimatrix_zero               # opens the window
 ```
 
-Tests: `python -m pytest tests`
+The window needs Tk. To check for it on a desktop, run `python -m tkinter`.
+If the demo window opens, Tk is working. If Python cannot find `tkinter` or
+`_tkinter`, install the Tk support package for your Python distribution.
+
+To run the tests, install pytest in the same environment:
+
+```
+python -m pip install pytest
+python -m pytest tests
+```
 
 ### Command line
 
